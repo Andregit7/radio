@@ -156,18 +156,13 @@ async function saveNow(){
   tx.objectStore('meta').put(pack.id,'activeId');await done;
   drafts=drafts.filter(row=>row.id!==entry.id);drafts.push(entry);if(generation===saveGeneration)status('Salvat local');
 }
-let pendingFocus=null,pendingObservationFocus=null;
+let pendingFocus=null;
 const focusField=id=>{pendingFocus=id;};
 function applyPendingFocus(){
   if(pendingFocus){
     const node=document.querySelector(`[data-field-id="${pendingFocus}"]`);
     pendingFocus=null;
     if(node){node.focus();node.select();}
-  }
-  if(pendingObservationFocus){
-    const node=document.querySelector(`[data-observation-id="${pendingObservationFocus}"] .studio-drag-observation`);
-    pendingObservationFocus=null;
-    node?.focus();
   }
 }
 function syncChapterLabel(id,label){
@@ -517,7 +512,7 @@ function showCasePreview(item,initialImageId,initialComparisonId){
   dialog.addEventListener('close',()=>{viewer.destroy();dialog.classList.remove('studio-preview-dialog');},{once:true});
 }
 
-function renderCaseNotes(item,{observationControls,removeObservation}){
+function renderCaseNotes(item,{observationControls,removeObservation,refreshObservationOrder}){
   const notes=document.createDocumentFragment();
   const state=caseView();
   notes.append(el('details',{class:'studio-form-section studio-notes-details',open:state.caseDetailsOpen,
@@ -549,76 +544,137 @@ function renderCaseNotes(item,{observationControls,removeObservation}){
             });
             removeObservation(entry.id);render();
           },'icon-button studio-remove-observation',{'aria-label':'Șterge notița'}),
-          button(icon('grip',14),()=>{},'icon-button studio-drag-observation',
-            {'aria-label':'Schimbă ordinea notiței în secțiune','title':'Ține apăsat și trage pentru a schimba ordinea în secțiune. Cu tastatura: săgețile sus și jos.'}))));
+          button(icon('grip',22),null,'icon-button studio-drag-observation',{
+            'aria-label':'Mută observația',title:'Ține apăsat și trage pentru a schimba ordinea în secțiune.',
+            disabled:section.items.length<2,
+          }))));
     }
     group.append(button([icon('plus',13),'Adaugă notiță'],()=>{changeCase(()=>section.items.push({id:uid('point'),text:''}));render();},'button ghost'));
-    observationReorder(group,section);notes.append(group);
+    if(section.items.length>1)observationReorder(group,(from,to)=>{
+      changeCase(()=>{
+        const [entry]=section.items.splice(from,1);
+        section.items.splice(to,0,entry);
+      });
+      refreshObservationOrder();
+    });
+    notes.append(group);
   }
   if(item.referenceText)notes.append(el('details',{class:'studio-source'},el('summary',{},'Transcrierea sursă păstrată'),item.referenceText));
   return notes;
 }
 
-function observationReorder(group,section){
-  const rows=()=>[...group.querySelectorAll('[data-observation-id]')];
-  const commit=()=>{
-    const rank=new Map(rows().map((node,index)=>[node.dataset.observationId,index]));
-    const ordered=[...section.items].sort((a,b)=>(rank.get(a.id) ?? rank.size)-(rank.get(b.id) ?? rank.size));
-    if(ordered.every((row,index)=>row===section.items[index]))return false;
-    changeCase(()=>{section.items=ordered;});
+function observationReorder(group,onReorder){
+  const motion=matchMedia('(prefers-reduced-motion: no-preference)');
+  const animations=new Map();
+  let drag=null,frame=0;
+
+  function snap(to){
+    if(to===drag.to)return;
+    const {row,peers,after}=drag;
+    const starts=motion.matches?peers.map(peer=>peer.getBoundingClientRect().top):[];
+    group.insertBefore(row,peers[to] || after);
+    drag.to=to;
+    if(!motion.matches)return;
+    for(const peer of peers)animations.get(peer)?.cancel();
+    peers.forEach((peer,index)=>{
+      const offset=starts[index]-peer.getBoundingClientRect().top;
+      if(Math.abs(offset)<1)return;
+      animations.set(peer,peer.animate([{transform:`translateY(${offset}px)`},{transform:'none'}],
+        {duration:150,easing:'ease-out'}));
+    });
+  }
+
+  function place(){
+    const {x,y,offsetX,offsetY,preview,peers}=drag;
+    preview.style.transform=`translate3d(${x-offsetX}px,${y-offsetY}px,0)`;
+    const inside=group.contains(document.elementFromPoint(x,y));
+    group.classList.toggle('is-drop-valid',inside);
+    if(!inside)return false;
+    const groupTop=group.getBoundingClientRect().top+group.clientTop;
+    // offsetTop uses the layout position even while peers are sliding into place.
+    const to=peers.findIndex(row=>y<groupTop+row.offsetTop+row.offsetHeight/2);
+    snap(to<0?peers.length:to);
     return true;
-  };
-  let drag=null;
-  const move=event=>{
-    if(!drag || event.pointerId!==drag.pointerId)return;
-    if(!drag.row.isConnected){finish(event);return;}
-    const scroller=group.closest('.studio-notes-body');
-    if(scroller){
-      const box=scroller.getBoundingClientRect();
-      if(event.clientY<box.top+28)scroller.scrollTop-=14;
-      else if(event.clientY>box.bottom-28)scroller.scrollTop+=14;
+  }
+
+  function animate(){
+    if(!group.isConnected){finish(false);return;}
+    const {x,y,scroller}=drag;
+    const pane=scroller.getBoundingClientRect(),section=group.getBoundingClientRect();
+    const top=Math.max(pane.top,0),bottom=Math.min(pane.bottom,window.innerHeight);
+    const edge=32;
+    if(x>=section.left && x<=section.right && y>=top && y<=bottom){
+      if(y<top+edge && section.top<top)scroller.scrollTop-=Math.ceil((top+edge-y)/3);
+      else if(y>bottom-edge && section.bottom>bottom)scroller.scrollTop+=Math.ceil((y-bottom+edge)/3);
     }
-    const others=rows().filter(node=>node!==drag.row);
-    if(!others.length)return;
-    const target=others.find(node=>{const box=node.getBoundingClientRect();return event.clientY<box.top+box.height/2;});
-    if(target)target.before(drag.row);
-    else others[others.length-1].after(drag.row);
-  };
-  const finish=event=>{
-    if(!drag || event.pointerId!==drag.pointerId)return;
-    const row=drag.row;
+    place();
+    frame=requestAnimationFrame(animate);
+  }
+
+  function finish(commit){
+    const {row,preview,pointerId,controller,from,to}=drag;
+    if(preview && !commit && group.isConnected)snap(from);
+    const floating=preview?.getBoundingClientRect();
     drag=null;
-    row.classList.remove('is-dragging');
-    group.classList.remove('is-reordering');
-    window.removeEventListener('pointermove',move);
-    window.removeEventListener('pointerup',finish);
-    window.removeEventListener('pointercancel',finish);
-    if(row.isConnected && commit())render();
-  };
+    cancelAnimationFrame(frame);
+    controller.abort();
+    if(group.hasPointerCapture(pointerId))group.releasePointerCapture(pointerId);
+    preview?.remove();
+    row.classList.remove('is-drop-slot');
+    group.classList.remove('is-reordering','is-drop-valid');
+    if(!floating || !group.isConnected)return;
+    if(commit && from!==to)onReorder(from,to);
+    if(motion.matches){
+      const target=row.getBoundingClientRect();
+      row.animate([
+        {transform:`translate(${floating.left-target.left}px,${floating.top-target.top}px)`,opacity:.85,zIndex:2},
+        {transform:'none',opacity:1,zIndex:2},
+      ],{duration:160,easing:'ease-out'});
+    }
+  }
+
   group.addEventListener('pointerdown',event=>{
     const handle=event.target.closest('.studio-drag-observation');
-    if(!handle || (event.pointerType!=='touch' && event.button!==0))return;
+    if(!handle || drag || !event.isPrimary || event.button!==0)return;
     const row=handle.closest('[data-observation-id]');
-    if(!row || rows().length<2)return;
+    const rows=[...group.querySelectorAll(':scope > [data-observation-id]')];
+    const from=rows.indexOf(row),bounds=row.getBoundingClientRect();
+    const controller=new AbortController();
+    drag={row,from,to:from,peers:rows.filter(peer=>peer!==row),after:rows.at(-1).nextElementSibling,
+      scroller:group.closest('.studio-notes-body'),pointerId:event.pointerId,controller,
+      startX:event.clientX,startY:event.clientY,offsetX:event.clientX-bounds.left,offsetY:event.clientY-bounds.top};
     event.preventDefault();
-    drag={row,pointerId:event.pointerId};
-    row.classList.add('is-dragging');
-    group.classList.add('is-reordering');
-    window.addEventListener('pointermove',move);
-    window.addEventListener('pointerup',finish);
-    window.addEventListener('pointercancel',finish);
+    group.setPointerCapture(event.pointerId);
+    window.addEventListener('blur',()=>finish(false),{signal:controller.signal});
+    window.addEventListener('keydown',event=>{if(event.key==='Escape')finish(false);},{signal:controller.signal});
   });
-  group.addEventListener('keydown',event=>{
-    const handle=event.target.closest('.studio-drag-observation');
-    if(!handle || !['ArrowUp','ArrowDown'].includes(event.key))return;
-    const row=handle.closest('[data-observation-id]');
-    const sibling=event.key==='ArrowUp'?row.previousElementSibling:row.nextElementSibling;
-    if(!sibling || !sibling.matches('[data-observation-id]'))return;
-    event.preventDefault();
-    if(event.key==='ArrowUp')sibling.before(row);else sibling.after(row);
-    const moved=commit();
-    pendingObservationFocus=moved?row.dataset.observationId:null;
-    if(moved)render();
+  group.addEventListener('pointermove',event=>{
+    if(drag?.pointerId!==event.pointerId)return;
+    drag.x=event.clientX;drag.y=event.clientY;
+    if(drag.preview || Math.hypot(drag.x-drag.startX,drag.y-drag.startY)<5)return;
+    const {row}=drag;
+    const preview=row.cloneNode(true);
+    preview.removeAttribute('data-observation-id');
+    preview.classList.add('studio-observation-ghost');
+    preview.setAttribute('aria-hidden','true');
+    preview.inert=true;
+    preview.style.width=`${row.getBoundingClientRect().width}px`;
+    for(const [index,input] of [...row.querySelectorAll('textarea, select')].entries()){
+      preview.querySelectorAll('textarea, select')[index].value=input.value;
+    }
+    drag.preview=preview;
+    row.classList.add('is-drop-slot');
+    group.classList.add('is-reordering');
+    document.body.append(preview);
+    animate();
+  });
+  group.addEventListener('pointerup',event=>{
+    if(drag?.pointerId!==event.pointerId)return;
+    drag.x=event.clientX;drag.y=event.clientY;
+    finish(Boolean(drag.preview && place()));
+  });
+  for(const type of ['pointercancel','lostpointercapture'])group.addEventListener(type,event=>{
+    if(drag?.pointerId===event.pointerId)finish(false);
   });
 }
 

@@ -1188,7 +1188,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   window.addEventListener('pointerup', endMarquee);
   window.addEventListener('pointercancel', endMarquee);
 
-  const noteContent = renderNotes({ observationControls, removeObservation });
+  const noteContent = renderNotes({ observationControls, removeObservation, refreshObservationOrder: paint });
   if (noteContent) notes.append(noteContent);
   notes.addEventListener('input', event => {
     const input = event.target.closest('textarea');

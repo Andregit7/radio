@@ -34,8 +34,9 @@ function chapterLabel(pack,id){return pack.curriculum.chapters.find(row=>row.id=
 function pct(n,total){return total?Math.round(n/total*100):0;}
 function bar(value){const fill=el('span');fill.style.width=`${Math.max(0,Math.min(100,value))}%`;return el('div',{class:'thin-progress'},fill);}
 function heading(title,description,action=null){return el('header',{class:'page-head'},el('div',{},el('h1',{},title),description?el('p',{},description):null),action);}
-function stat(label,value,hint=null){return el('div',{class:'stat'},el('div',{},el('div',{class:'stat-label'},label),el('div',{class:'stat-value'},value),hint?el('div',{class:'stat-hint'},hint):null));}
-const DUE_HINT='exerciții pregătite pentru o nouă trecere';
+function stat(label,value,hint=null){return el('div',{class:'stat'},el('div',{},el('div',{class:'stat-label'},label),el('div',{class:'stat-value'},value),hint?el('small',{class:'stat-hint'},hint):null));}
+const DUE_LABEL = 'De repetat acum';
+const DUE_HINT = 'Exerciții deja făcute, ajunse la data de repetare.';
 function noPack(){return el('div',{class:'empty-state'},el('div',{class:'round-icon'},icon('book',25)),el('h2',{},'Mai întâi, un pachet.'),el('p',{},'Adaugă materialele tale pentru a începe să studiezi și să exersezi.'),link('Deschide biblioteca','#library','button'));}
 function exerciseLabel(q){return EXERCISE_LABELS[q.kind];}
 function coverageLabel(item){return item.completeness==='diagnosis-only'?'Doar diagnostic':item.completeness==='full'?'Explicație completă':'Explicație parțială';}
@@ -144,7 +145,7 @@ function renderLibrary(main){
   const pack=record.pack,learned=pack.cases.filter(item=>state.visited.includes(visitKey(record,item))).length;
   const { diagnoses, assessed } = progressData(record);
   const { attempts, correct, due } = progressTotals(diagnoses, assessed);
-  main.append(el('div',{class:'stats-row'},stat('Cazuri disponibile',pack.cases.length),stat('Cazuri citite',learned),stat('Diagnostice corecte',attempts?`${pct(correct,attempts)}%`:'—'),stat('De repetat acum',due,DUE_HINT)));
+  main.append(el('div',{class:'stats-row'},stat('Cazuri disponibile',pack.cases.length),stat('Cazuri citite',learned),stat('Diagnostice corecte',attempts?`${pct(correct,attempts)}%`:'-'),stat(DUE_LABEL,due,DUE_HINT)));
   const next=pack.cases.find(item=>!state.visited.includes(visitKey(record,item))) || pack.cases[0];
   main.append(el('section',{class:'hero-pack'},el('div',{class:'hero-copy'},el('h2',{},pack.title),el('p',{},`${pack.cases.length} cazuri, organizate în ${pack.curriculum.chapters.length} capitole.`),el('div',{class:'button-row'},link(['Continuă studiul',icon('arrow',16)],`#case/${next.id}`,'button'),link('Toate cazurile','#cases','button ghost'))),el('a',{href:`#case/${next.id}`,class:'hero-image'},imageThumb(record,next))));
   main.append(el('div',{class:'section-head'},el('h2',{},'Explorează pe capitole')));
@@ -192,23 +193,26 @@ async function renderReader(main,id){
   const lastAssessment = assessment?.scores?.length
     ? button('Ultima autoevaluare', () => openLastAssessment(item, assessment), 'button ghost')
     : null;
-  const chapter=badge(chapterLabel(pack,item.chapterId),'green');chapter.title=chapterLabel(pack,item.chapterId);
+  main.classList.add('reader-page');
+  const chapter=badge(chapterLabel(pack,item.chapterId),'green');
   const coverage=item.completeness!=='full'?badge(coverageLabel(item),'orange'):null;
   main.append(el('header',{class:'reader-header'},
-    el('div',{class:'reader-top'},
-      link([icon('back',14),el('span',{class:'reader-top-label'},'Toate cazurile')],'#cases','button ghost reader-back'),
-      el('div',{class:'reader-chapter'},chapter),
-      el('div',{class:'reader-actions'},bookmark,
-        button([icon('exam',15),el('span',{class:'reader-top-label'},'Exersează cazul')],act(()=>openCasePractice(record,item)),'button secondary',{'aria-label':'Exersează cazul'}))),
-    el('h1',{},item.title),
-    coverage||lastAssessment?el('div',{class:'reader-meta'},coverage,lastAssessment):null));
+    el('div',{class:'reader-top',role:'group',tabindex:'0','aria-label':'Bara cazului'},
+      link([icon('back',14),'Toate cazurile'],'#cases','button ghost'),
+      chapter,
+      el('h1',{},item.title),
+      bookmark,
+      button([icon('exam',15),'Exersează cazul'],act(()=>openCasePractice(record,item)),'button secondary'))));
   const notes=caseInterpretation(item,itemId=>viewer.selectItem(itemId));
-  notes.node.classList.add('reader-notes');
+  const notesPane=el('section',{class:'reader-notes',tabindex:'0','aria-label':'Observații'},
+    coverage||lastAssessment?el('div',{class:'reader-meta'},coverage,lastAssessment):null,
+    notes.node);
   const viewer=imageViewer(record,item,{comparisons,mode:state.viewerMode,onModeChange:setViewerMode,
     onSelect:itemId=>notes.select(itemId,true),
   });
   registerCleanup(()=>viewer.destroy());
-  main.append(el('div',{class:'reader-grid'},viewer.node,notes.node));
+  main.append(el('div',{class:'reader-grid'},
+    el('div',{class:'reader-image'},viewer.node),notesPane));
   const differentialLinks=(item.sections.find(section=>section.id==='differentials')?.items||[]).filter(row=>row.targetCaseId);
   if(differentialLinks.length){
     const panel=el('section',{class:'differential-panel'},el('div',{class:'section-head'},el('h2',{},'Diagnostice diferențiale')),el('p',{class:'field-help'},'Deschide un caz comparativ într-o fereastră, fără să părăsești cazul curent.'));
@@ -216,10 +220,10 @@ async function renderReader(main,id){
       const target=pack.cases.find(caseRow=>caseRow.id===row.targetCaseId);if(!target)continue;
       panel.append(el('div',{class:'differential-row'},el('div',{},el('strong',{},row.text),el('small',{},`${target.title} · ${chapterLabel(pack,target.chapterId)}`)),button([icon('eye',15),'Compară'],()=>openCasePreview(record,target),'button secondary')));
     }
-    main.append(panel);
+    notesPane.append(panel);
   }
   const index=pack.cases.indexOf(item);
-  main.append(el('div',{class:'reader-pager'},index>0?link([icon('back',15),'Cazul anterior'],`#case/${pack.cases[index-1].id}`,'button secondary'):el('span'),index<pack.cases.length-1?link(['Cazul următor',icon('arrow',15)],`#case/${pack.cases[index+1].id}`,'button'):link('Toate cazurile','#cases','button')));
+  main.append(el('nav',{class:'reader-pager','aria-label':'Navigare între cazuri'},index>0?link([icon('back',15),'Cazul anterior'],`#case/${pack.cases[index-1].id}`,'button secondary'):null,index<pack.cases.length-1?link(['Cazul următor',icon('arrow',15)],`#case/${pack.cases[index+1].id}`,'button'):link('Toate cazurile','#cases','button')));
 }
 
 function openCasePreview(record,target){
@@ -718,7 +722,7 @@ function renderProgress(main) {
     stat('Cazuri autoevaluate', assessed.length),
     stat('Media ultimelor autoevaluări', mean === null ? '—' : scoreLabel(mean)),
     stat('Diagnostice corecte', attempts ? pct(correct, attempts) + '%' : '—'),
-    stat('De repetat acum', due, DUE_HINT)));
+    stat(DUE_LABEL, due, DUE_HINT)));
 
   const chapterRows = pack.curriculum.chapters.map(chapter => {
     const all = pack.cases.filter(item => item.chapterId === chapter.id);
@@ -732,8 +736,10 @@ function renderProgress(main) {
   });
   main.append(el('section', { class: 'panel' }, el('div', { class: 'section-head' }, el('h2', {}, 'Pe capitole')),
     el('div', { class: 'table-wrap' }, el('table', { class: 'table' },
-      el('thead', {}, el('tr', {}, ...['Capitol', 'Cazuri citite', 'Diagnostice corecte', 'Autoevaluări', 'De repetat acum']
-        .map(label => el('th', { scope: 'col' }, label)))), el('tbody', {}, ...chapterRows)))));
+      el('thead', {}, el('tr', {}, ...['Capitol', 'Cazuri citite', 'Diagnostice corecte', 'Autoevaluări']
+        .map(label => el('th', { scope: 'col' }, label)),
+      el('th', { scope: 'col' }, DUE_LABEL, el('small', { class: 'stat-hint' }, DUE_HINT)))),
+      el('tbody', {}, ...chapterRows)))));
 
   const review = [...diagnoses, ...assessed].filter(row => !row.progress.lastCorrect)
     .sort((a, b) => b.progress.lastAt - a.progress.lastAt).slice(0, 6);
