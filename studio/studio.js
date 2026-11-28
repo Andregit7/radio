@@ -1,5 +1,5 @@
 import {el,button,icon,badge,toast,modal} from './lib/dom.js';
-import {SECTION_LABELS,normalise,caseLabel,caseTitles} from './lib/core.js';
+import {SECTION_LABELS,normalise,caseLabel,caseTitle,caseTitles,diagnosisRank} from './lib/core.js';
 import {LIMITS,validatePack,validateFiles,imageDimensions,requireThat} from './lib/schema.js';
 import {packWithoutAnswerBanks} from './lib/pack-compat.js';
 import {archiveJob} from './lib/archive.js';
@@ -405,17 +405,19 @@ function nextCaseTitle(){
   return caseTitles({cases:[...draft.pack.cases,placeholder],diagnoses:draft.pack.diagnoses},
     {mode:naming.mode,prefix:naming.prefix}).at(-1);
 }
-// A generated prefix name stays a placeholder the user never edited: replacing it when the
+// A generated prefix name is a placeholder the user never edited: replacing it when the
 // diagnosis arrives loses nothing, because diagnosis mode cannot name a case before then.
+// Both the current prefix and the default one count, so a prefix edit does not freeze it.
 function placeholderTitle(item){
-  const index=draft.pack.cases.indexOf(item),prefix=caseNaming().prefix.trim() || 'Cazul';
-  return index>=0 && item.title===`${prefix} ${String(index+1).padStart(2,'0')}`;
+  const index=draft.pack.cases.indexOf(item);
+  if(index<0)return false;
+  const number=String(index+1).padStart(2,'0'),prefixes=new Set([caseNaming().prefix.trim() || 'Cazul','Cazul']);
+  return [...prefixes].some(prefix=>item.title===`${prefix} ${number}`);
 }
 function renameCaseByDiagnosis(item){
   const diagnosis=draft.pack.diagnoses.find(row=>row.id===item.diagnosisIds[0]);
   if(!diagnosis || !placeholderTitle(item))return;
-  const rank=draft.pack.cases.slice(0,draft.pack.cases.indexOf(item)+1).filter(row=>row.diagnosisIds[0]===diagnosis.id).length;
-  item.title=`${diagnosis.label} ${String(rank).padStart(2,'0')}`;
+  item.title=caseTitle(diagnosis,diagnosisRank(draft.pack.cases,item));
 }
 
 async function renameAllCases(){
