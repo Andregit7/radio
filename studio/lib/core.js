@@ -113,6 +113,25 @@ export function availableQuestions(pack, bank = null, { kind = 'mixed', chapterI
   return [...catalogue, ...mcqs.filter(q=>kind!=='mixed' || q.sectionId!=='diagnosis' || !catalogue.some(c=>c.caseId===q.caseId)), ...written];
 }
 
+// Studio naming: `prefix` numbers every case by its position, `diagnosis` numbers each
+// diagnosis separately in order of appearance. A case without a diagnosis keeps the prefix.
+export function caseTitles(pack, { mode = 'prefix', prefix = 'Cazul' } = {}) {
+  const lead = String(prefix ?? '').trim() || 'Cazul';
+  const counts = new Map();
+  return pack.cases.map((item, index) => {
+    const diagnosis = mode === 'diagnosis' ? pack.diagnoses.find(row => row.id === item.diagnosisIds[0]) : null;
+    if (!diagnosis) return `${lead} ${String(index + 1).padStart(2, '0')}`;
+    const count = (counts.get(diagnosis.id) || 0) + 1;
+    counts.set(diagnosis.id, count);
+    return `${diagnosis.label} ${String(count).padStart(2, '0')}`;
+  });
+}
+
+export function caseLabel(pack, item) {
+  const diagnosis = pack.diagnoses.find(row => row.id === item.diagnosisIds[0]);
+  return diagnosis ? `${item.title} · ${diagnosis.label}` : item.title;
+}
+
 export function bytesLabel(bytes = 0) {
   return bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`;
 }

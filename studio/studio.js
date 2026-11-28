@@ -1,5 +1,5 @@
 import {el,button,icon,badge,toast,modal} from './lib/dom.js';
-import {SECTION_LABELS,normalise} from './lib/core.js';
+import {SECTION_LABELS,normalise,caseLabel,caseTitles} from './lib/core.js';
 import {LIMITS,validatePack,validateFiles,imageDimensions,requireThat} from './lib/schema.js';
 import {packWithoutAnswerBanks} from './lib/pack-compat.js';
 import {archiveJob} from './lib/archive.js';
@@ -195,6 +195,7 @@ function projectFromRecord(record){
 function openWorkspace(next){
   draft=next;caseId=null;tab='case';showStudioMenu=false;pendingChapterId=null;
   undoSnapshot=null;caseViews.clear();scrollMemory.clear();
+  loadCaseNaming();
 }
 
 function undoEdit(){
@@ -365,6 +366,8 @@ function renderCaseEditor(work){
     onDeleteImage:act(id=>deleteImage(id)),
     undoControl:undoControl(),
     renderNotes:controls=>renderCaseNotes(item,controls),
+    onNamingChange:saveCaseNaming,
+    onRenameCases:act(renameAllCases),
   });
   work.classList.add('studio-case-workspace');
   work.append(workbench.node);
@@ -377,9 +380,58 @@ const skipDeleteKeys={
   diagnosis:'radioeasy-studio-skip-diagnosis-delete',
   image:'radioeasy-studio-skip-image-delete',
   draft:'radioeasy-studio-skip-draft-delete',
+  rename:'radioeasy-studio-skip-rename',
 };
 
-function confirmDestructive({key,title,message,label}){
+const namingPreferenceKey='radioeasy-studio-case-naming';
+function caseNaming(){
+  editorPreferences.naming ??= {mode:'prefix',prefix:'Cazul'};
+  return editorPreferences.naming;
+}
+function saveCaseNaming(){
+  try{localStorage.setItem(namingPreferenceKey,JSON.stringify(caseNaming()));}catch{}
+}
+function loadCaseNaming(){
+  try{
+    const saved=JSON.parse(localStorage.getItem(namingPreferenceKey) || 'null');
+    if(saved && typeof saved==='object'){
+      editorPreferences.naming={mode:saved.mode==='diagnosis'?'diagnosis':'prefix',
+        prefix:typeof saved.prefix==='string' && saved.prefix.trim()?saved.prefix:'Cazul'};
+    }
+  }catch{}
+}
+function nextCaseTitle(){
+  const naming=caseNaming(),placeholder={id:'pending',chapterId:'',diagnosisIds:[],sections:[],annotations:[],images:[]};
+  return caseTitles({cases:[...draft.pack.cases,placeholder],diagnoses:draft.pack.diagnoses},
+    {mode:naming.mode,prefix:naming.prefix}).at(-1);
+}
+// A generated prefix name stays a placeholder the user never edited: replacing it when the
+// diagnosis arrives loses nothing, because diagnosis mode cannot name a case before then.
+function placeholderTitle(item){
+  const index=draft.pack.cases.indexOf(item),prefix=caseNaming().prefix.trim() || 'Cazul';
+  return index>=0 && item.title===`${prefix} ${String(index+1).padStart(2,'0')}`;
+}
+function renameCaseByDiagnosis(item){
+  const diagnosis=draft.pack.diagnoses.find(row=>row.id===item.diagnosisIds[0]);
+  if(!diagnosis || !placeholderTitle(item))return;
+  const rank=draft.pack.cases.slice(0,draft.pack.cases.indexOf(item)+1).filter(row=>row.diagnosisIds[0]===diagnosis.id).length;
+  item.title=`${diagnosis.label} ${String(rank).padStart(2,'0')}`;
+}
+
+async function renameAllCases(){
+  if(!draft||!draft.pack.cases.length){toast('Nu există cazuri de redenumit.');return;}
+  const naming=caseNaming(),count=draft.pack.cases.length;
+  if(!await confirmDestructive({key:skipDeleteKeys.rename,iconName:'refresh',title:'Redenumește toate cazurile',label:'Redenumește cazurile',
+    message:`Toate cele ${count} ${count===1?'caz primește':'cazuri primesc'} un nume generat, iar numele scrise de tine se pierd. `+
+      (naming.mode==='diagnosis'?'Numărul urmează diagnosticul pozitiv; cazurile fără diagnostic primesc prefixul ales.':'Numerele urmează ordinea cazurilor din listă.')}))return;
+  remember();
+  const titles=caseTitles(draft.pack,{mode:naming.mode,prefix:naming.prefix});
+  draft.pack.cases.forEach((item,index)=>{item.title=titles[index];});
+  changed();await saveNow();render();
+  toast('Numele cazurilor au fost regenerate.');
+}
+
+function confirmDestructive({key,title,message,label,iconName='trash'}){
   return new Promise(resolve=>{
     let skip=false;try{skip=localStorage.getItem(key)==='off';}catch{}
     if(skip){resolve(true);return;}
@@ -389,7 +441,7 @@ function confirmDestructive({key,title,message,label}){
       el('div',{class:'studio-confirm'},el('p',{},message),
         el('label',{class:'studio-confirm-skip'},box,el('span',{},'Nu mai afișa acest mesaj'))),
       [button('Renunță',()=>dialog.close(),'button ghost'),
-        button([icon('trash',15),label],()=>{answer=true;try{localStorage.setItem(key,box.checked?'off':'on');}catch{}dialog.close();},'button danger')]);
+        button([icon(iconName,15),label],()=>{answer=true;try{localStorage.setItem(key,box.checked?'off':'on');}catch{}dialog.close();},`button ${iconName==='trash'?'danger':'secondary'}`)]);
     dialog.addEventListener('close',()=>resolve(answer),{once:true});
   });
 }
@@ -501,7 +553,8 @@ async function deleteDraft(entry){
 
 function showCasePreview(item,initialImageId,initialComparisonId){
   const files=draft.files;
-  const notes=caseInterpretation(item,itemId=>viewer.selectItem(itemId));
+  const notes=caseInterpretation(item,itemId=>viewer.selectItem(itemId),
+    {pack:draft.pack,onOpenCase:target=>showCasePreview(target)});
   const viewer=imageViewer(null,item,{initialImageId,initialComparisonId,loadAsset:path=>files.get(path),comparisons:caseComparisonLayers(draft.pack,item),
     onSelect:itemId=>notes.select(itemId,true),
   });
@@ -520,7 +573,7 @@ function renderCaseNotes(item,{observationControls,removeObservation,refreshObse
     field('Numele cazului',item.title,value=>changeCase(c=>c.title=value)),
     selectField('Capitol',draft.pack.curriculum.chapters,item.chapterId,value=>changeCase(c=>c.chapterId=value)),
     selectField('Diagnosticul pozitiv',[{id:'',label:'Nu este precizat / alege un diagnostic'},...draft.pack.diagnoses.map(d=>({id:d.id,label:d.label}))],item.diagnosisIds[0] || '',value=>{
-      changeCase(c=>{c.diagnosisIds=value?[value]:[];const section=c.sections.find(s=>s.id==='diagnosis');if(value && !section.items.length)section.items.push({id:uid('point'),text:draft.pack.diagnoses.find(d=>d.id===value).label});});render();
+      changeCase(c=>{c.diagnosisIds=value?[value]:[];const section=c.sections.find(s=>s.id==='diagnosis');if(value && !section.items.length)section.items.push({id:uid('point'),text:draft.pack.diagnoses.find(d=>d.id===value).label});if(caseNaming().mode==='diagnosis')renameCaseByDiagnosis(c);});render();
     }),el('p',{class:'studio-note'},'Adaugă sau redenumește diagnosticele din fila „Diagnostice”. Scrie explicațiile în notițele cazului. În Study, fiecare notiță poate fi autoevaluată separat.')));
   for(const [sectionId,labelText] of Object.entries(SECTION_LABELS)){
     let section=item.sections.find(s=>s.id===sectionId);if(!section){section={id:sectionId,label:labelText,items:[],status:'missing'};item.sections.push(section);}
@@ -530,7 +583,7 @@ function renderCaseNotes(item,{observationControls,removeObservation,refreshObse
         oninput:event=>changeCase(()=>{entry.text=event.target.value;})});
       const toolsRow=el('div',{class:'studio-item-tools'});
       if(sectionId==='differentials'){
-        const target=el('select',{class:'select','aria-label':'Cazul diagnosticului diferențial',onchange:event=>{changeCase(()=>{if(event.target.value){entry.targetCaseId=event.target.value;affectsV2();}else delete entry.targetCaseId;});}},el('option',{value:''},'Fără legătură către un caz'),...draft.pack.cases.filter(row=>row.id!==item.id).map(row=>el('option',{value:row.id,selected:entry.targetCaseId===row.id},row.title)));
+        const target=el('select',{class:'select','aria-label':'Cazul diagnosticului diferențial',onchange:event=>{changeCase(()=>{if(event.target.value){entry.targetCaseId=event.target.value;affectsV2();}else delete entry.targetCaseId;});}},el('option',{value:''},'Fără legătură către un caz'),...draft.pack.cases.filter(row=>row.id!==item.id).map(row=>el('option',{value:row.id,selected:entry.targetCaseId===row.id},caseLabel(draft.pack,row))));
         toolsRow.append(target);
       }
       group.append(el('div',{class:'studio-item studio-observation-entry','data-observation-id':entry.id},
@@ -565,7 +618,7 @@ function renderCaseNotes(item,{observationControls,removeObservation,refreshObse
 
 function observationReorder(group,onReorder){
   const motion=matchMedia('(prefers-reduced-motion: no-preference)');
-  const animations=new Map();
+  const animations=new WeakMap();
   let drag=null,frame=0;
 
   function snap(to){
@@ -626,10 +679,10 @@ function observationReorder(group,onReorder){
     if(commit && from!==to)onReorder(from,to);
     if(motion.matches){
       const target=row.getBoundingClientRect();
-      row.animate([
+      animations.set(row,row.animate([
         {transform:`translate(${floating.left-target.left}px,${floating.top-target.top}px)`,opacity:.85,zIndex:2},
         {transform:'none',opacity:1,zIndex:2},
-      ],{duration:160,easing:'ease-out'});
+      ],{duration:160,easing:'ease-out'}));
     }
   }
 
@@ -646,7 +699,12 @@ function observationReorder(group,onReorder){
     event.preventDefault();
     group.setPointerCapture(event.pointerId);
     window.addEventListener('blur',()=>finish(false),{signal:controller.signal});
-    window.addEventListener('keydown',event=>{if(event.key==='Escape')finish(false);},{signal:controller.signal});
+    window.addEventListener('keydown',event=>{
+      if(event.key!=='Escape')return;
+      event.preventDefault();
+      event.stopPropagation();
+      finish(false);
+    },{capture:true,signal:controller.signal});
   });
   group.addEventListener('pointermove',event=>{
     if(drag?.pointerId!==event.pointerId)return;
@@ -659,10 +717,10 @@ function observationReorder(group,onReorder){
     preview.setAttribute('aria-hidden','true');
     preview.inert=true;
     preview.style.width=`${row.getBoundingClientRect().width}px`;
-    for(const [index,input] of [...row.querySelectorAll('textarea, select')].entries()){
-      preview.querySelectorAll('textarea, select')[index].value=input.value;
-    }
+    const controls=preview.querySelectorAll('textarea, select');
+    row.querySelectorAll('textarea, select').forEach((input,index)=>{controls[index].value=input.value;});
     drag.preview=preview;
+    animations.get(row)?.cancel();
     row.classList.add('is-drop-slot');
     group.classList.add('is-reordering');
     document.body.append(preview);
@@ -731,7 +789,7 @@ async function addImage(file,chapterId=pendingChapterId){
   const bytes=new Uint8Array(await file.arrayBuffer()),dims=imageDimensions(bytes);requireThat(dims.width*dims.height<=LIMITS.pixels,'Imaginea depășește 12 megapixeli.');
   const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join(''),id=uid('case'),path=`images/${id}.${dims.mime==='image/png'?'png':'jpeg'}`;
   remember();draft.files.set(path,new Blob([bytes],{type:dims.mime}));
-  draft.pack.cases.push({id,title:`Cazul ${String(draft.pack.cases.length+1).padStart(2,'0')}`,chapterId:chapter,diagnosisIds:[],
+  draft.pack.cases.push({id,title:nextCaseTitle(),chapterId:chapter,diagnosisIds:[],
     images:[{id:'primary',path,width:dims.width,height:dims.height,sha256}],sections:Object.entries(SECTION_LABELS).map(([id,label])=>({id,label,items:[],status:'missing'})),annotations:[],referenceText:'',source:{document:'',page:null},completeness:'partial'});
   caseId=id;tab='case';editorPreferences.caseListOpen=true;(editorPreferences.chapters ??= {})[chapter]=true;changed();await saveNow();render();
 }

@@ -1,7 +1,7 @@
-import { SECTION_LABELS } from './core.js';
+import { SECTION_LABELS, caseLabel } from './core.js';
 import { button, el, icon } from './dom.js';
 
-export function caseInterpretation(item, onSelect) {
+export function caseInterpretation(item, onSelect, { pack = null, onOpenCase = null } = {}) {
   const rows = new Map();
   const toggles = new Map();
   const notes = el('section', { class: 'interpretation', 'aria-label': 'Interpretarea radiografiei' });
@@ -31,8 +31,22 @@ export function caseInterpretation(item, onSelect) {
     if (!section?.items.length) body.append(el('p', { class: 'missing' }, 'Nu este precizat în notițele sursă.'));
     for (const point of section?.items || []) {
       const linked = linkedItems.has(point.id);
-      const row = el('div', { class: `finding${linked ? ' linked' : ''}`, tabindex: linked ? '0' : null, role: linked ? 'button' : null }, point.text);
-      if (linked) {
+      const target = sectionId === 'differentials' && onOpenCase && point.targetCaseId
+        ? pack?.cases.find(row => row.id === point.targetCaseId) || null
+        : null;
+      const actionable = Boolean(target) || linked;
+      const row = el('div', { class: `finding${actionable ? ' linked' : ''}`, tabindex: actionable ? '0' : null,
+        role: actionable ? 'button' : null, 'aria-label': target ? `${point.text}. Deschide cazul ${target.title}` : null },
+      point.text, target ? el('span', { class: 'finding-target' }, caseLabel(pack, target)) : null);
+      if (target) {
+        const activate = () => onOpenCase(target);
+        row.addEventListener('click', activate);
+        row.addEventListener('keydown', event => {
+          if (!['Enter', ' '].includes(event.key)) return;
+          event.preventDefault();
+          activate();
+        });
+      } else if (linked) {
         const activate = () => { onSelect(point.id); select(point.id); };
         row.addEventListener('click', activate);
         row.addEventListener('keydown', event => {

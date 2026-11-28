@@ -1,4 +1,5 @@
 import { button, el, icon, modal, toast } from './lib/dom.js';
+import { caseLabel } from './lib/core.js';
 import {
   annotationNumbers, annotationRenderer, annotationsInObservationOrder, autoColour,
   convertAnnotationShape, DEFAULT_LINE_WIDTH, LINE_STYLES, MARK_PALETTE, markColour,
@@ -74,7 +75,7 @@ function wheelBadge() {
   return node;
 }
 
-export function annotationWorkbench({ item, pack, files, state, preferences = state, remember, changed, ensureV2, uid, onUpload, onPreview, onDelete, onDeleteImage, undoControl, renderNotes }) {
+export function annotationWorkbench({ item, pack, files, state, preferences = state, remember, changed, ensureV2, uid, onUpload, onPreview, onDelete, onDeleteImage, undoControl, renderNotes, onNamingChange, onRenameCases }) {
   const settings = preferences.settings ??= { shape: 'ellipse', color: 'auto', pattern: 'none', line: 'solid', width: DEFAULT_LINE_WIDTH };
   const collapsed = preferences.collapsed ??= {};
   const widths = preferences.widths ??= { marks: 21, notes: 31 };
@@ -107,6 +108,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     ribbonBody.scrollTop = top;
     ribbonBody.scrollLeft = left;
   };
+  const namingTab = button('Generare nume cazuri', () => setRibbonTab('naming'), 'chip');
   const drawTab = button('Desen', () => setRibbonTab('draw'), 'chip');
   const selectionTab = button('Reper selectat', () => setRibbonTab('selection'), 'chip');
   const ribbonToggle = button('', () => {
@@ -115,7 +117,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     queueMicrotask(sizeCanvas);
   }, 'studio-panel-toggle', { 'aria-controls': 'studio-ribbon-body' });
   const ribbon = el('section', { class: 'studio-ribbon', 'aria-label': 'Instrumente pentru repere' },
-    el('header', { class: 'studio-ribbon-head' }, el('div', { class: 'studio-ribbon-tabs' }, drawTab, selectionTab),
+    el('header', { class: 'studio-ribbon-head' }, el('div', { class: 'studio-ribbon-tabs' }, namingTab, drawTab, selectionTab),
       el('div', { class: 'studio-ribbon-actions' }, undoControl || null,
         button([icon('eye', 15), 'Previzualizare'], () => onPreview?.(state.imageId, state.comparisonId), 'chip'),
         onDelete ? button([icon('trash', 15), 'Șterge cazul'], () => onDelete(), 'chip chip-danger') : null,
@@ -287,9 +289,10 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
 
   function syncRibbon() {
     const editing = state.ribbonTab === 'selection' && selectedRows().length > 0;
+    const naming = state.ribbonTab === 'naming';
     selectionTab.disabled = selectedRows().length === 0;
     ribbonBody.hidden = Boolean(preferences.ribbonCollapsed);
-    for (const [target, active] of [[drawTab, !editing], [selectionTab, editing]]) {
+    for (const [target, active] of [[namingTab, naming], [drawTab, !editing && !naming], [selectionTab, editing]]) {
       target.classList.toggle('active', active);
       target.setAttribute('aria-pressed', String(active));
     }
@@ -448,6 +451,10 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     const attrs = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Aspect' }, colourControl,
       control('Grosime (px)', width), control('Stil linie', line), control('Umplere', fill));
     toolControls = null;
+    if (state.ribbonTab === 'naming') {
+      replaceRibbon(namingPanel());
+      return;
+    }
     if (row) {
       const options = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Reper selectat' }, control('Formă', shapeControl),
         button('Redesenează', () => startRedraw(row), 'chip', { disabled: Boolean(state.pending) }),
@@ -471,6 +478,26 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
       button('Comparații', openComparisons, 'chip'));
     replaceRibbon(editOptions, attrs, images);
     setTool(preferences.tool);
+  }
+
+  function namingPanel() {
+    const naming = preferences.naming ??= { mode: 'prefix', prefix: 'Cazul' };
+    const modeSelect = select('Felul numelui', [['prefix', 'Prefix și numărul cazului'], ['diagnosis', 'Diagnosticul și numărul lui']],
+      naming.mode, value => { naming.mode = value; onNamingChange?.(); renderRibbon(); });
+    modeSelect.title = 'Prefix: fiecare caz nou primește prefixul și numărul lui din listă. ' +
+      'Diagnostic: fiecare caz nou primește diagnosticul pozitiv și al câtelea e cu acel diagnostic.';
+    const prefixInput = el('input', { type: 'text', class: 'studio-control studio-naming-prefix', value: naming.prefix,
+      maxlength: 60, placeholder: 'Cazul', 'aria-label': 'Prefixul numelui de caz', onchange: event => {
+        naming.prefix = event.target.value.trim() || 'Cazul';
+        event.target.value = naming.prefix;
+        onNamingChange?.();
+      } });
+    const apply = button([icon('check', 15), 'Redenumește toate cazurile'], () => onRenameCases?.(), 'chip chip-strong');
+    apply.title = 'Regenerează numele tuturor cazurilor existente. Cere confirmare înainte.';
+    return el('div', { class: 'studio-ribbon-group studio-naming-panel', role: 'group', 'aria-label': 'Generare nume cazuri' },
+      control('Felul numelui', modeSelect),
+      naming.mode === 'prefix' ? control('Prefix', prefixInput) : null,
+      onRenameCases ? el('div', { class: 'studio-ribbon-control studio-naming-apply' }, el('span', {}, 'Toate cazurile'), apply) : null);
   }
 
   function relabel() {
@@ -896,7 +923,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
 
   function openComparisons() {
     const comparisonList = el('div', { class: 'studio-comparison-entries' });
-    const caseSelect = select('Caz de comparație', pack.cases.map(row => [row.id, row.title]), item.id, refreshTargets);
+    const caseSelect = select('Caz de comparație', pack.cases.map(row => [row.id, caseLabel(pack, row)]), item.id, refreshTargets);
     const imageSelect = select('Imagine de comparație', [], '', () => {});
     const label = el('input', { type: 'text', class: 'studio-control', placeholder: 'Ex. Aspect normal', maxlength: 120 });
     function refreshTargets() {

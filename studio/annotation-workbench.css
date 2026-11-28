@@ -81,6 +81,14 @@
   min-height: 30px;
   padding: 4px 8px;
   font-size: 11px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--muted);
+}
+.studio-ribbon-actions #studio-undo:enabled:hover {
+  border-color: var(--selected-line, var(--teal));
+  color: var(--teal);
 }
 
 .studio-pane-head-title {
@@ -133,6 +141,18 @@
 .studio-control:disabled { opacity: .55; }
 
 .studio-line-width { width: 57px; }
+.studio-naming-panel { align-items: end; min-width: 0; }
+.studio-naming-prefix { width: 140px; }
+.studio-naming-apply .chip-strong {
+  background: var(--mint);
+  border-color: var(--selected-line, var(--teal));
+  color: var(--teal);
+  font-weight: 600;
+}
+.studio-naming-apply .chip-strong:hover {
+  background: var(--selected, var(--mint));
+  border-color: var(--teal);
+}
 .studio-delete-mark { color: var(--red); }
 .studio-review-mark { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; font-size: 11px; }
 .studio-review-mark input { accent-color: var(--teal); }

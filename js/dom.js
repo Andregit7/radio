@@ -44,9 +44,13 @@ export function icon(name,size=20){
 }
 let toastTimer;
 export function toast(message,error=false){const target=document.getElementById('notice');target.textContent=message;target.className=`toast visible ${error?'error':''}`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>target.classList.remove('visible'),5500);}
-export function modal(title,body,actions=[]){
-  const dialog=document.getElementById('modal');
+export function modal(title,body,actions=[],{stacked=false}={}){
+  const dialog=stacked?el('dialog'):document.getElementById('modal');
   dialog.replaceChildren(el('div',{class:'modal-head'},el('h2',{},title),button(icon('close'),()=>dialog.close(),'icon-button',{'aria-label':'Închide'})),body,el('div',{class:'modal-actions'},...actions));
+  if(stacked && !dialog.isConnected){
+    document.body.append(dialog);
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  }
   if(!dialog.open)dialog.showModal();return dialog;
 }
 

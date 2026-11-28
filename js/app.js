@@ -203,7 +203,7 @@ async function renderReader(main,id){
       el('h1',{},item.title),
       bookmark,
       button([icon('exam',15),'Exersează cazul'],act(()=>openCasePractice(record,item)),'button secondary'))));
-  const notes=caseInterpretation(item,itemId=>viewer.selectItem(itemId));
+  const notes=caseInterpretation(item,itemId=>viewer.selectItem(itemId),{pack,onOpenCase:target=>openCasePreview(record,target)});
   const notesPane=el('section',{class:'reader-notes',tabindex:'0','aria-label':'Observații'},
     coverage||lastAssessment?el('div',{class:'reader-meta'},coverage,lastAssessment):null,
     notes.node);
@@ -213,15 +213,6 @@ async function renderReader(main,id){
   registerCleanup(()=>viewer.destroy());
   main.append(el('div',{class:'reader-grid'},
     el('div',{class:'reader-image'},viewer.node),notesPane));
-  const differentialLinks=(item.sections.find(section=>section.id==='differentials')?.items||[]).filter(row=>row.targetCaseId);
-  if(differentialLinks.length){
-    const panel=el('section',{class:'differential-panel'},el('div',{class:'section-head'},el('h2',{},'Diagnostice diferențiale')),el('p',{class:'field-help'},'Deschide un caz comparativ într-o fereastră, fără să părăsești cazul curent.'));
-    for(const row of differentialLinks){
-      const target=pack.cases.find(caseRow=>caseRow.id===row.targetCaseId);if(!target)continue;
-      panel.append(el('div',{class:'differential-row'},el('div',{},el('strong',{},row.text),el('small',{},`${target.title} · ${chapterLabel(pack,target.chapterId)}`)),button([icon('eye',15),'Compară'],()=>openCasePreview(record,target),'button secondary')));
-    }
-    notesPane.append(panel);
-  }
   const index=pack.cases.indexOf(item);
   main.append(el('nav',{class:'reader-pager','aria-label':'Navigare între cazuri'},index>0?link([icon('back',15),'Cazul anterior'],`#case/${pack.cases[index-1].id}`,'button secondary'):null,index<pack.cases.length-1?link(['Cazul următor',icon('arrow',15)],`#case/${pack.cases[index+1].id}`,'button'):link('Toate cazurile','#cases','button')));
 }
@@ -233,7 +224,7 @@ function openCasePreview(record,target){
     el('p',{class:'case-preview-note'},'Previzualizare comparativă. Cazul principal rămâne deschis; închide fereastra pentru a reveni.'),
     el('div',{class:'diagnosis-line'},el('span',{},'Diagnostic pozitiv'),el('strong',{},canonicalDiagnosisLabels(record,target.id).join('; ') || 'Neprecizat în sursă')),
     ...SECTION_ORDER.map(sectionId=>{const section=target.sections.find(row=>row.id===sectionId);return el('section',{class:'explanation-section'},el('h3',{},SECTION_LABELS[sectionId]),section?.items.length?el('ul',{},...section.items.map(item=>el('li',{},item.text))):el('p',{class:'missing'},'Nu este precizat în notițele sursă.'));}));
-  const dialog=modal(target.title,body,[button('Înapoi la caz',()=>dialog.close(),'button secondary')]);
+  const dialog=modal(target.title,body,[button('Înapoi la caz',()=>dialog.close(),'button secondary')],{stacked:true});
   dialog.classList.add('explanation-modal');
   const cleanup=()=>{viewer.destroy();dialog.classList.remove('explanation-modal');dialog.removeEventListener('close',cleanup);};
   dialog.addEventListener('close',cleanup);
@@ -610,7 +601,8 @@ function openExplanation(record, session, index) {
 
   const viewer = imageViewer(record, source, { comparisons: caseComparisonLayers(record.pack, source),
     mode: state.viewerMode, onModeChange: setViewerMode });
-  const notes = caseInterpretation(source, itemId => viewer.selectItem(itemId));
+  const notes = caseInterpretation(source, itemId => viewer.selectItem(itemId),
+    { pack: record.pack, onOpenCase: target => openCasePreview(record, target) });
   const reviewed = typeof answer.correct === 'boolean' || Boolean(answer.scores);
   let saving = false;
   const verify = answer.skipped || reviewed ? null : async verification => {

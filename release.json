@@ -1,7 +1,7 @@
 {
   "app": "radioeasy-study",
   "version": "0.5.1",
-  "buildId": "2a8a84c6e8b0",
+  "buildId": "d490463f9fc7",
   "files": [
     {
       "path": ".nojekyll",
@@ -45,8 +45,8 @@
     },
     {
       "path": "js/app.js",
-      "bytes": 77248,
-      "sha256": "afe5743e5c83c8f57872215dc71f44d344f42ede6717141b2e4dd33074609ef7"
+      "bytes": 76548,
+      "sha256": "ef90952237a0ebb631a60394bb40ea0dac66b0c0d97a437a3fc3c0093b85b59f"
     },
     {
       "path": "js/appearance.js",
@@ -65,8 +65,8 @@
     },
     {
       "path": "js/case-interpretation.js",
-      "bytes": 3269,
-      "sha256": "14940f7213fa4d3cafc8c067eaa99faaaf26f4de6968a6714573f1a709767e4e"
+      "bytes": 4041,
+      "sha256": "a5574183e5df490ec78d4e74bb6805d61b95daff1d4ac224cf6d30ea4950a8c4"
     },
     {
       "path": "js/catalogue.js",
@@ -75,8 +75,8 @@
     },
     {
       "path": "js/core.js",
-      "bytes": 6877,
-      "sha256": "9d1594733d421902e3ec6ef3bfc375a37e10ffdb55d709775688f74866a8fc4a"
+      "bytes": 7817,
+      "sha256": "9097b8b5158deed5858d766e6032a4b4c200d4dad53b460e698b35fcfca56d45"
     },
     {
       "path": "js/credits.js",
@@ -90,8 +90,8 @@
     },
     {
       "path": "js/dom.js",
-      "bytes": 6712,
-      "sha256": "ffa86fc4d1503d0a8a8fee564fa4c49eb9db5a184ff8193075bd8d7bbcb2e78b"
+      "bytes": 6898,
+      "sha256": "322809f6758165d8e5dddd48a979a00d6d382216a164cfcad0d7f8f7d90503ce"
     },
     {
       "path": "js/exercises.js",
@@ -135,14 +135,14 @@
     },
     {
       "path": "styles.css",
-      "bytes": 77670,
-      "sha256": "7320e050a00811bb7e335aeedd143f22063c52c77d82950871db3b5326064a42"
+      "bytes": 77268,
+      "sha256": "8402d6e95c8a6a05caa44dfad4634799ac09c7b2af907d73f2a013d33daf11ca"
     },
     {
       "path": "sw.js",
       "bytes": 1868,
-      "sha256": "e544772d3ad2a6efe39fd539600634d55d7acf7fbdcd61bd446204fef0c91dc8"
+      "sha256": "8afa1c875c96f3e144443c9e10942070867173fb0da8fa6bd8c238a2d873abd7"
     }
   ],
-  "totalBytes": 310367
+  "totalBytes": 311163
 }
