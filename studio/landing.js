@@ -4,21 +4,44 @@ import {creditsButton} from './lib/credits.js';
 
 initAppearance();
 
-function chooseDraft(drafts,activeId,onOpenDraft){
-  const list=el('div',{class:'studio-draft-picker'},...drafts.map(draft=>button([
-    icon('book',18),
-    el('span',{},el('strong',{},draft.title || 'Pachet fără titlu'),draft.id===activeId?el('small',{},'Deschis ultima dată'):null),
-    icon('chevron',15),
-  ],()=>{
-    document.getElementById('modal').close();
-    return onOpenDraft(draft.id);
-  },'studio-draft-choice')));
-  modal('Pachete salvate',list,[button('Înapoi',()=>document.getElementById('modal').close(),'button secondary')]);
+function draftSourceLabel(source){
+  if(source==='course-copy')return 'Copie a pachetului de curs';
+  if(source==='backup-course')return 'Copie a pachetului de curs din backup';
+  if(source==='backup-personal')return 'Copie din backup';
+  return 'Pachet personal';
 }
 
-export function studioLanding({drafts,activeId,onNew,onOpenZip,onOpenDraft,onExport,onUpdate,updateChecking,updateLabel}){
+function packChoice(title,detail,onChoose){
+  return button([
+    icon('book',18),
+    el('span',{},el('strong',{},title || 'Pachet fara titlu'),el('small',{},detail)),
+    icon('chevron',15),
+  ],onChoose,'studio-draft-choice');
+}
+
+function chooseDraft(drafts,activeId,onOpenDraft,onDeleteDraft){
+  const list=el('div',{class:'studio-draft-picker'},...drafts.map(draft=>el('div',{class:'studio-draft-row'},
+    packChoice(draft.title,`${draftSourceLabel(draft.source)} · v${draft.revision}${draft.id===activeId?' · Deschis ultima dată':''}`,()=>{
+      dialog.close();
+      return onOpenDraft(draft.id);
+    }),
+    onDeleteDraft?button(icon('trash',16),()=>onDeleteDraft(draft),'icon-button studio-draft-delete',{'aria-label':`Șterge pachetul ${draft.title || ''}`,title:'Șterge pachetul'}):null)));
+  const dialog=modal('Pachete salvate',list,[button('Înapoi',()=>dialog.close(),'button secondary')]);
+}
+
+export function chooseBackupPack(packs,onChoose){
+  const list=el('div',{class:'studio-draft-picker'},...packs.map(({entry,title,official})=>
+    packChoice(title,`${official?'Pachet de curs din backup':'Pachet personal din backup'} · v${entry.revision}`,()=>{
+      dialog.close();
+      return onChoose(entry);
+    })));
+  const dialog=modal('Alege pachetul din backup',list,[button('Renunță',()=>dialog.close(),'button secondary')]);
+}
+
+export function studioLanding({drafts,activeId,onNew,onOpenZip,onOpenDraft,onDeleteDraft,onExport,onUpdate,updateChecking,updateLabel,
+  officialPack,onDownloadCourse,onCopyCourse,courseChecking}){
   const active=drafts.find(row=>row.id===activeId);
-  const saved=drafts.length?button([icon('book',18),'Pachete salvate'],()=>chooseDraft(drafts,activeId,onOpenDraft),'button secondary'):null;
+  const saved=drafts.length?button([icon('book',18),'Pachete salvate'],()=>chooseDraft(drafts,activeId,onOpenDraft,onDeleteDraft),'button secondary'):null;
   return el('main',{class:'studio-landing'},
     el('section',{class:'studio-launch-card','aria-labelledby':'studio-launch-title'},
       el('div',{class:'studio-launch-brand'},
@@ -29,17 +52,25 @@ export function studioLanding({drafts,activeId,onNew,onOpenZip,onOpenDraft,onExp
         button([icon('upload',18),'Deschide ZIP'],onOpenZip,'button secondary'),
         saved,
         button([icon('download',18),'Validează și exportă'],onExport,'button secondary',{disabled:!active,'aria-describedby':'studio-launch-pack'}),
-        button([icon('refresh',18),el('span',{'aria-live':'polite'},updateLabel)],onUpdate,'button secondary update-check',{disabled:updateChecking})),
-      el('p',{class:'studio-launch-current',id:'studio-launch-pack'},active?['Pachet pentru validare și export ',el('strong',{},active.title || 'Pachet fără titlu')]:'Deschide un pachet pentru a-l valida și exporta.'),
+        button([icon('refresh',18),el('span',{'aria-live':'polite'},updateLabel)],onUpdate,'button secondary update-check',{disabled:updateChecking||courseChecking})),
+      el('section',{class:'studio-course-pack','aria-labelledby':'studio-course-title'},
+        el('div',{},el('h2',{id:'studio-course-title'},'Pachet de curs oficial'),
+          officialPack?el('p',{},`${officialPack.title} · v${officialPack.revision}`):null),
+        button(officialPack?[icon('plus',16),'Creează o copie editabilă']:[icon('download',16),'Descarcă pachetul de curs'],
+          officialPack?onCopyCourse:onDownloadCourse,'button secondary studio-course-action',{disabled:updateChecking||courseChecking})),
       el('footer',{class:'studio-launch-preferences'},
-        el('div',{class:'studio-launch-preferences-actions'},creditsButton('button secondary'),themeControl()),
+        el('div',{class:'studio-launch-preferences-row'},
+          themeControl(),
+          el('p',{class:'studio-launch-current',id:'studio-launch-pack'},active?['Pachet selectat: ',el('strong',{},active.title || 'Pachet fără titlu')]:'Deschide un pachet pentru a-l valida și exporta.'),
+          creditsButton('button secondary')),
         el('span',{class:'studio-launch-status',id:'save-status',role:'status'}))));
 }
 
-export function studioWorkspaceHeader({title,onMenu,status}){
+export function studioWorkspaceHeader({title,source,onMenu,status}){
   return el('header',{class:'studio-workspace-header'},
     button([icon('back',16),'Meniu'],onMenu,'button secondary'),
     el('div',{class:'studio-workspace-pack'},
       el('strong',{title},title || 'Pachet fără titlu'),
+      source?el('span',{class:'studio-workspace-source'},draftSourceLabel(source)):null,
       el('span',{class:'save-status',id:'save-status','aria-live':'polite'},status)));
 }

@@ -23,7 +23,7 @@ This directory is **source**, not build output. It is served directly.
 |---|---|---|---|
 | `core.js` | pure learning logic, no DOM | `APP_VERSION`, `DAY`, `SECTION_LABELS`, `normalise`, `matches`, `searchCatalogue`, `shuffled`, `progressKey`, `questionSignature`, `matchingProgress`, `gradeAnswer`, `scheduleReview`, `chooseQuestions`, `availableQuestions`, `bytesLabel`, `dateLabel` | none |
 | `schema.js` | pack/archive contract + validators | `LIMITS`, `requireThat`, `safePath`, `parseJSON`, `validateAnnotation`, `validatePack`, `validateQuestions`, `imageDimensions`, `validateFiles` | none |
-| `storage.js` | IndexedDB `radia-study-v1` | `DB_NAME`, `openDatabase`, `getMeta`, `setMeta`, `setMetas`, `listPacks`, `clearLearning`, `assetBlob`, `packAssets`, `installPacks`, `removePack`, `learningVersion`, `validateLearning`, `learningSnapshot`, `mergeLearning`, `restoreLearningFile` | `schema.js` |
+| `storage.js` | IndexedDB `radia-study-v1` | `DB_NAME`, `openDatabase`, `getMeta`, `setMeta`, `setMetas`, `listPacks`, `clearLearning`, `assetBlob`, `packAssets`, `installPacks`, `removePack`, `copyLearningForPacks`, `learningVersion`, `validateLearning`, `learningSnapshot`, `mergeLearning`, `restoreLearningFile` | `schema.js`, `default-pack.js` |
 | `zip.js` | ZIP read/write over `DecompressionStream` | `crc32`, `inspectZip`, `readZip`, `writeZip` | `schema.js` |
 | `archive.js` | runs ZIP work in a Worker | `archiveJob(action, payload, onProgress, signal)` — 120 s timeout, AbortSignal | `archive-worker.js` |
 | `archive-worker.js` | worker entry | none (`self.onmessage`) | `zip.js` |
@@ -33,17 +33,18 @@ This directory is **source**, not build output. It is served directly.
 | `credits.js` | shared credits content, modal, and theme-aware credits button (present animation on the Christmas theme) | `CREDITS`, `openCredits`, `creditsButton` | `dom.js` |
 | `case-interpretation.js` | builds the linked observation panel and resolves comparison assets for Study and Studio preview | `caseInterpretation`, `caseComparisonLayers` | `core.js`, `dom.js` |
 | `viewer.js` | image viewer: fit/fill stage, zoom, drag panning, marks, and comparisons | `imageViewer(record, caseData, opts) → {node, selectItem, destroy}`. Provide `opts.loadAsset` when using local Studio draft files | `dom.js`, `annotation-view.js`, Study `storage.js` as the default asset loader |
-| `catalogue.js` | chapter/case selector UI | `catalogueSelector(pack, opts)` | `dom.js`, `core.js` |
-| `exercises.js` | exercise derivation + grading | `EXERCISE_LABELS`, `SECTION_PROMPTS`, `SECTION_ORDER`, `presentSections`, `interpretationExercise`, `regionsExercise`, `matchingExercise`, `availableExercises`, `gradeMatching`, `matchingScore`, `answerSelfChecks`, `selfAssessmentCount`, `selfAssessmentItems`, `recordSelfAssessment`, `sessionAnswer`, `advanceSession`, `finishSessionEarly`, `receivedAnswers`, `exerciseSubject`, `canonicalDiagnosisLabels` | `core.js`, `structured.js` |
-| `structured.js` | chapter-bank exercise derivation, one-to-one observation matching, structured progress | `STRUCTURED_ORDER`, `structuredExercise`, `stepLabel`, `gradeStructured`, `structuredRecord`, `optionLabel`, `describeObservation` | `core.js` |
-| `app.js` | Study SPA: router (`#library`, `#cases`, `#case/:id`, `#practice`, `#exam`, `#progress`, `#settings`), reader layers, differential previews, guided/exam structured rendering and persistence, result tiles headed by case and section label with the chosen and correct answers, the persisted `viewerMode` preference, the credits entry, and the learning reset through `clearLearning` | none | everything above |
-| `checks/browser.js` | browser integration checks | none | `storage`, `schema`, `archive`, `viewer`, `catalogue`, `core`, `exercises` |
+| `catalogue.js` | legacy searchable diagnosis selector | `catalogueSelector(pack, opts)` | `dom.js`, `core.js` |
+| `exercises.js` | diagnosis and interpretation exercises, note scores, and session transitions | see module | `core.js` |
+| `pack-compat.js` | converts legacy structured findings and choices into plain case notes | `packWithoutAnswerBanks` | see module |
+| `default-pack.js` | validates the hosted pack announcement, compares revisions and verifies the ZIP download | `defaultPackBaseUrl`, `comparePackRevisions`, `validateDefaultPackManifest`, `defaultPackAction`, `fetchDefaultPackManifest`, `downloadDefaultPack`, `validateDefaultPackContents` | `schema.js` |
+| `app.js` | Study routes, atlas, review and mock exam sessions, self-assessment results, progress, viewer preference, credits, course download and update, and learning reset | none | Study runtime modules |
+| `checks/browser.js` | browser integration checks | none | `storage`, `schema`, `archive`, `viewer`, `core`, `exercises` |
 
 ## `studio`
 
 | File | Purpose |
 |---|---|
-| `studio.js` | Pack Studio SPA, local drafts, sidebar navigation with chapter-grouped collapsible cases, section views, case forms, chapter banks, diagnoses, curriculum, questions, Study preview, and pack import/export |
+| `studio.js` | Pack Studio SPA, local drafts, chapter-grouped sidebar, case forms and drag reordering within note sections, diagnoses, curriculum, Study preview, and pack import/export |
 | `annotation-workbench.js` | drawing and mark editing, binding, single/multi selection across the canvas/list/observations (select-all and drag marquee), colour swatches, pen/select/hand modes, fill and style editing, pane layout and viewport controls |
 | `landing.js` | launch actions, saved-draft chooser, workspace navigation, and the credits entry |
 | `studio/lib/*` | **GENERATED** shared modules listed in `tools/prepare-studio.mjs` |
@@ -58,12 +59,13 @@ This directory is **source**, not build output. It is served directly.
 | `check.mjs` | `check` | static checks: shared-module drift, manifest scope, SW `FILES` exist, `release.json` hashes |
 | `release.mjs` | `release` | stamps `sw.js` `VERSION`, writes `dist/release.json` + `studio/release.json`, builds `releases/` |
 | `deploy.mjs` | `deploy` | publishes; supports `--dry-run` |
+| `publish-default-pack.mjs` | `publish:pack` | validates and publishes a selected Study ZIP separately from the app release; supports `--preview` |
 | `verify.mjs` | **none** | writes `verification-results.json` |
 | `preview-assets.mjs` | **none** | writes `dist/starter.json` and `dist/packs/*.zip` |
 | `build_starter_pack.py` | none | builds the starter pack; needs PyMuPDF (`fitz`) |
 | `package_project.py` | none | packaging helper |
 | `starter-annotations.json` | none | annotation data for `build_starter_pack.py` |
-| `starter-structured.json` | none | curated chapter banks, case findings, notes and written questions for `build_starter_pack.py` |
+| `starter-structured.json` | none | legacy structured data used by `build_starter_pack.py` |
 
 ## `tests`
 
@@ -73,9 +75,8 @@ This directory is **source**, not build output. It is served directly.
 |---|---|
 | `core.test.mjs` | normalise/diacritics, catalogue scoping, grading by ID sets, review intervals, question choice, signature invalidation |
 | `schema.test.mjs` | prototype-key and oversize JSON, pack stripping, path/duplicate/pixel rejection, annotations, question bank, PNG/JPEG dimensions, sha256, learning restore |
-| `zip.test.mjs` | crc32, stored/deflate import, roundtrip, truncation, zip-slip/duplicate/active/overlap/oversize, inflate overflow, CRC corruption, real 80-case pack |
-| `exercises.test.mjs` | interpretation sections, canonical diagnoses, regions from all finding-linked annotations + 1:1, matching ≥ 3, pools, signatures, self-assessment, session transitions |
-| `structured.test.mjs` | chapter-bank steps, exact choice sets, repeated observation matching, order-independent signatures, image/key invalidation, structured scheduling, written-question pools |
+| `zip.test.mjs` | crc32, stored/deflate import, roundtrip, truncation, zip-slip/duplicate/active/overlap/oversize, inflate overflow, CRC corruption, built course pack when available |
+| `exercises.test.mjs` | interpretation sections, canonical diagnoses, self-assessment, session transitions |
 
 ## Shared contracts
 
@@ -92,9 +93,9 @@ Two modules are the spine. Change them deliberately — many files depend on the
 
 Data shapes: `pack.json` (`radiology-study-pack` v1/v2), `questions.json`
 (`radiology-question-bank` v1/v2), backups (`radiology-learning-backup` v1/v2).
-Progress records live in IndexedDB `meta`, split between `progress`
-(catalogue | mcq | matching | structured) and `selfAssessments`
-(interpretation | regions | written).
+Progress records live in IndexedDB `meta`, split between `progress` and
+`selfAssessments`. Interpretation records can include individual note scores.
+The backup validators still accept records from retired exercise modes.
 
 ## The mirror trap
 

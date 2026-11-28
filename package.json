@@ -1,6 +1,6 @@
 {
   "name": "radiologie-study",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "description": "An inspectable, local-first radiology study PWA. No runtime services or build framework.",
@@ -12,7 +12,8 @@
     "check": "node tools/check.mjs",
     "verify": "node tools/verify.mjs",
     "release": "node tools/release.mjs",
-    "deploy": "node tools/deploy.mjs"
+    "deploy": "node tools/deploy.mjs",
+    "publish:pack": "node tools/publish-default-pack.mjs"
   },
   "engines": { "node": ">=20" },
   "license": "MIT"

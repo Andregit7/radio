@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { annotationNumbers, annotationsInObservationOrder, convertAnnotationShape, LINE_STYLES } from '../dist/js/annotation-view.js';
+import { annotationLabelPositions, annotationNumbers, annotationRenderer, annotationsInObservationOrder, convertAnnotationShape, LINE_STYLES } from '../dist/js/annotation-view.js';
 import { caseComparisonLayers } from '../dist/js/case-interpretation.js';
 import { validateAnnotation } from '../dist/js/schema.js';
 
@@ -64,6 +64,40 @@ test('display numbers follow linked interpretations across the case images', () 
   assert.equal(annotations[0].id, 'b1');
 });
 
+test('number badges use the rendered mark colour and contrast with it', t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    createElementNS() {
+      const attributes = new Map();
+      return { children: [], dataset: {},
+        setAttribute: (name, value) => attributes.set(name, value),
+        getAttribute: name => attributes.get(name),
+        append(...children) { this.children.push(...children); },
+      };
+    },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else delete globalThis.document;
+  });
+
+  const row = { ...ids, shape: 'rect', x: .2, y: .3, width: .5, height: .4 };
+  for (const { color, neutral, ink } of [
+    { color: '#181a64', ink: '#fff' },
+    { color: '#ff5f70', ink: '#000' },
+    { color: '#181a64', neutral: true, ink: '#000' },
+  ]) {
+    const mark = annotationRenderer({}, { neutral })({ ...row, style: { color } }, { label: '1' });
+    const stroke = mark.children.find(child => child.getAttribute('class') === 'annotation-stroke');
+    const circle = mark.children.find(child => child.getAttribute('class') === 'annotation-number');
+    const text = mark.children.at(-1);
+    assert.equal(circle.getAttribute('fill'), stroke.getAttribute('stroke'));
+    if (!neutral) assert.equal(circle.getAttribute('fill'), color);
+    assert.equal(text.getAttribute('fill'), ink);
+    assert.equal(text.textContent, '1');
+  }
+});
+
 test('comparison layers expose annotation IDs only for images in the current case', () => {
   const item = { id: 'c1', images: [{ id: 'original', path: 'images/first.png' }], comparisons: [
     { id: 'local', label: 'Locală', caseId: 'c1', imageId: 'original' },
@@ -74,4 +108,26 @@ test('comparison layers expose annotation IDs only for images in the current cas
     { id: 'local', label: 'Locală', path: 'images/first.png', imageId: 'original' },
     { id: 'other', label: 'Exemplu', path: 'images/second.png' },
   ]);
+});
+
+test('a newly added line relocates the previous annotation number away from both strokes', () => {
+  const original = { row: { shape: 'arrow', x1: .4, y1: .5, x2: .8, y2: .5 }, radius: 24 };
+  const [before] = annotationLabelPositions([original], 1000, 1000);
+  const y = before[1] / 1000;
+  const covering = {
+    row: { shape: 'polyline', points: [[0, y], [1, y]], style: { width: 12, line: 'double' } },
+    radius: 24,
+  };
+  const [after, other] = annotationLabelPositions([original, covering], 1000, 1000);
+  assert.notDeepEqual(after, before);
+  assert.ok(Math.abs(after[1] - before[1]) > 24 + 12);
+  assert.ok(Math.hypot(after[0] - other[0], after[1] - other[1]) >= 48);
+});
+
+test('labels near the image boundary stay inside and separate on a non-square display', () => {
+  const row = { shape: 'rect', x: .002, y: .001, width: .6, height: .7 };
+  const [a, b] = annotationLabelPositions([{ row, radius: 24 }, { row, radius: 35 }], 400, 800);
+  assert.ok(a.every(axis => axis >= 24 && axis <= 976));
+  assert.ok(b.every(axis => axis >= 35 && axis <= 965));
+  assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) >= 59);
 });

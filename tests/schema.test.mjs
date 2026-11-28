@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseJSON,validatePack,validateQuestions,imageDimensions,validateFiles} from '../dist/js/schema.js';
+import {parseJSON,validatePack,validateQuestions,imageDimensions,validateFiles,coursePackId,restoredPackId,
+  isRestoredPackId,validStudyPackId,studyBackupPacks} from '../dist/js/schema.js';
 import {validateLearning} from '../dist/js/storage.js';
 import {readFile} from 'node:fs/promises';
 const pack=()=>({format:'radiology-study-pack',version:1,id:'test.pack',revision:'1',title:'Test',curriculum:{id:'course',title:'Course',chapters:[{id:'respiratory',label:'Respirator'}]},diagnoses:[{id:'diagnosis',label:'Diagnostic',chapterIds:['respiratory'],aliases:[]}],cases:[{id:'p001',title:'Cazul 01',chapterId:'respiratory',diagnosisIds:['diagnosis'],images:[{id:'primary',path:'images/test.png',width:8,height:8}],sections:[{id:'findings',label:'Semiologie',items:[{id:'finding-1',text:'Text din notițe'}]}],annotations:[]}]});
@@ -110,6 +111,41 @@ test('v2 rejects dangling comparison targets, invalid fills and cross-chapter di
   assert.throws(()=>validatePack(unknown),/invalide/);
 });
 
+test('v2 pack roundtrip preserves choices in independent nested observation groups',()=>{
+  const raw=v2pack();
+  const [topography]=raw.curriculum.chapterBanks[0].sections.findings.types[0].fields;
+  const sides=topography.options;
+  delete topography.options;
+  topography.groups=[
+    {id:'side',label:'Lateralitate',kind:'single',options:sides},
+    {id:'distribution',label:'Distribuție',kind:'single',groups:[
+      {id:'segments',label:'Segmente',kind:'multiple',options:[{id:'apical',label:'Apical'},{id:'basal',label:'Bazal'}]},
+    ]},
+  ];
+  const row=raw.cases[0].structured.observations[0];
+  delete row.values.topography;
+  row.values.side=['left'];
+  row.values.segments=['apical','basal'];
+  row.fieldNotes={segments:'Nota pentru subgrup.'};
+
+  const {pack:clean}=validatePack(parseJSON(JSON.stringify(raw)));
+  assert.deepEqual(clean.curriculum.chapterBanks[0].sections.findings.types[0].fields[0],topography);
+  assert.deepEqual(clean.cases[0].structured.observations[0],row);
+  assert.deepEqual(validatePack(parseJSON(JSON.stringify(clean))).pack,clean);
+
+  for(const [change,message] of [
+    [({field})=>{field.groups[0].id=field.id;},/duplicate/],
+    [({observation})=>{observation.values.side=['left','right'];},/singură variantă/],
+    [({observation})=>{observation.values.side=['apical'];},/invalide/],
+    [({observation})=>{observation.values.distribution=['apical'];},/invalide/],
+    [({field})=>{field.groups[1].groups=[];},/variantă sau un subgrup/],
+  ]){
+    const invalid=structuredClone(raw);
+    change({field:invalid.curriculum.chapterBanks[0].sections.findings.types[0].fields[0],observation:invalid.cases[0].structured.observations[0]});
+    assert.throws(()=>validatePack(invalid),message);
+  }
+});
+
 test('pack v2 written questions require a rubric and a v2 pack',()=>{
   const pack=validatePack(v2pack()).pack;
   const bank={format:'radiology-question-bank',version:2,packId:pack.id,revision:pack.revision,items:[
@@ -137,4 +173,48 @@ test('learning backups keep self-assessments optional and separate from automati
   const clean=validateLearning(backup);assert.equal(clean.progress['pack|match:p1|matching'].attempts,1);assert.equal(clean.selfAssessments['pack|interpretation:p1|interpretation'].identified,2);
   backup.selfAssessments['pack|interpretation:p1|interpretation'].identified=4;assert.throws(()=>validateLearning(backup));
   backup.selfAssessments['pack|bad|matching']=backup.selfAssessments['pack|interpretation:p1|interpretation'];delete backup.selfAssessments['pack|interpretation:p1|interpretation'];backup.selfAssessments['pack|bad|matching'].identified=2;assert.throws(()=>validateLearning(backup));
+});
+
+test('official and restored study identities stay distinct from the portable pack ID',()=>{
+  assert.equal(coursePackId('course'),'~course:course');
+  assert.equal(restoredPackId('course'),'~restored:course');
+  assert.equal(restoredPackId('course',1),'~restored:course');
+  assert.equal(restoredPackId('course',2),'~restored:course~2');
+  for(const id of ['course','course.pack_1:x-y','~course:course','~restored:course','~restored:course~2','~restored:course~150']){
+    assert.equal(validStudyPackId(id),true,id);
+  }
+  for(const id of ['constructor','__proto__','~restored:course~1','~restored:course~0','~restored:course~01','~course:','~course:constructor','~backup:x','local pack','']){
+    assert.equal(validStudyPackId(id),false,id);
+  }
+  assert.equal(isRestoredPackId('~restored:course',`course`),true);
+  assert.equal(isRestoredPackId('~restored:course~9','course'),true);
+  assert.equal(isRestoredPackId('~restored:other','course'),false);
+  assert.equal(isRestoredPackId('~restored:course~1','course'),false);
+  assert.equal(isRestoredPackId('course','course'),false);
+});
+
+test('study backup folders carry installation and portable identities, with legacy fallback',()=>{
+  const files=pairs=>new Map(pairs.map(([name,bytes])=>[name,bytes]));
+  const raw=folders=>({format:'radiology-learning-backup',version:2,packFolders:folders});
+  const read=(folders,pairs)=>studyBackupPacks(raw(folders),files(pairs));
+  const entries=read([
+    {folder:'packs/000/',id:'~course:course.a',packId:'course.a',revision:'1.0.6'},
+    {folder:'packs/001/',id:'course.a',packId:'course.a',revision:'99.0.0'},
+    {folder:'packs/002/',id:'~restored:course.a~2',packId:'course.a',revision:'1.0.6'},
+  ],[['backup.json',new Uint8Array()],['packs/000/pack.json',new Uint8Array()],
+    ['packs/001/pack.json',new Uint8Array()],['packs/001/images/a.png',new Uint8Array()],
+    ['packs/002/pack.json',new Uint8Array()]]);
+  assert.deepEqual(entries.map(row=>[row.id,row.packId,row.revision]),[
+    ['~course:course.a','course.a','1.0.6'],['course.a','course.a','99.0.0'],['~restored:course.a~2','course.a','1.0.6']]);
+  assert.deepEqual([...entries[1].files.keys()],['pack.json','images/a.png']);
+  const legacy=read([{folder:'packs/000/',id:'course.a',revision:'1'}],[['backup.json',new Uint8Array()],['packs/000/pack.json',new Uint8Array()]]);
+  assert.equal(legacy[0].id,'course.a');assert.equal(legacy[0].packId,'course.a');
+  const rejected=(folders,pairs=[])=>assert.throws(()=>read(folders,[['backup.json',new Uint8Array()],['packs/000/pack.json',new Uint8Array()],...pairs]));
+  rejected([{folder:'packs/000/',id:'~course:course.a',packId:'course.b',revision:'1'}]);
+  rejected([{folder:'packs/000/',id:'~course:course.a',packId:'course.a',revision:'1'},{folder:'packs/000/',id:'course.a',packId:'course.a',revision:'1'}]);
+  rejected([{folder:'packs/000/',id:'course.a',packId:'course.a',revision:'1'},{folder:'packs/001/',id:'course.a',packId:'course.a',revision:'2'}]);
+  rejected([{folder:'packs/00/',id:'course.a',revision:'1'}]);
+  rejected([{folder:'packs/000/',id:'~backup:course.a',packId:'course.a',revision:'1'}]);
+  rejected([{folder:'packs/000/',id:'course.a',revision:'1'}],[['packs/009/pack.json',new Uint8Array()]]);
+  assert.throws(()=>studyBackupPacks({...raw([]),format:'radiology-study-pack'},files([])));
 });

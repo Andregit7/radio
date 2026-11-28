@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {structuredExercise,gradeStructured,structuredRecord,describeObservation} from '../dist/js/structured.js';
-import {availableExercises} from '../dist/js/exercises.js';
+import {structuredExercise,gradeStructured,structuredRecord,describeObservation,observationProfiles,selectedObservationProfile} from '../dist/js/structured.js';
 import {questionSignature} from '../dist/js/core.js';
 import {availableQuestions} from '../dist/js/core.js';
 
@@ -41,8 +40,6 @@ test('structured exercise uses authored chapter banks and omits unkeyed sections
   assert.equal(q.steps.find(step=>step.id==='findings').expected.length,2);
   assert.equal(q.steps.find(step=>step.id==='findings').types[0].fields.find(field=>field.id==='size').kind,'measurementMm');
   assert(!q.steps.some(step=>step.id==='investigations'),'unkeyed section must not be assessed');
-  assert.deepEqual(availableExercises(pack,null).structured.map(row=>row.caseId),['p001']);
-  assert.equal(availableExercises(pack,null).interpretation.length,0,'legacy prose must not become a v2 self-assessment');
 });
 
 test('structured grading requires exact choice sets and one-to-one observations',()=>{
@@ -74,12 +71,117 @@ test('structured signature ignores labels and option order but follows the image
   assert.notEqual(questionSignature(q),questionSignature(structuredExercise(imageChange,imageChange.cases[0])));
 });
 
+test('structured findings present and grade separate nested choice groups',()=>{
+  const grouped=structuredClone(pack);
+  const [location]=grouped.curriculum.chapterBanks[0].sections.findings.types[0].fields;
+  const sides=location.options;
+  delete location.options;
+  location.groups=[
+    {id:'side',label:'Lateralitate',kind:'single',options:sides},
+    {id:'extension',label:'Extensie',kind:'multiple',options:[{id:'central',label:'Centrală'}]},
+    {id:'distribution',label:'Distribuție',kind:'single',options:sides,groups:[
+      {id:'segments',label:'Segmente',kind:'multiple',options:[{id:'apical',label:'Apical'},{id:'basal',label:'Bazal'},{id:'lingular',label:'Lingular'}]},
+      {id:'depth',label:'Profunzime',kind:'single',options:sides},
+    ]},
+  ];
+  const caseWithGroups=grouped.cases[0];
+  const [first,second]=caseWithGroups.structured.observations;
+  for(const row of [first,second]){
+    row.values.side=row.values.topography;
+    delete row.values.topography;
+  }
+  first.values.segments=['apical','basal'];
+  first.values.extension=['central'];
+  first.values.depth=[];
+  const exercise=structuredExercise(grouped,caseWithGroups);
+  const findings=exercise.steps.find(step=>step.id==='findings');
+  assert.match(describeObservation(findings,first),/Topografie \/ Distribuție \/ Segmente: Apical, Bazal/);
+  assert.equal(findings.types[0].fields[0].scoreable,false);
+  assert.equal(findings.types[0].fields[0].groups.find(group=>group.id==='extension').scoreable,true);
+  assert.equal(findings.types[0].fields[0].groups.find(group=>group.id==='distribution').groups[0].scoreable,true);
+
+  const profiles=observationProfiles(findings);
+  assert.equal(profiles.length,2);
+  const expanded=selectedObservationProfile(profiles,first);
+  const limited=selectedObservationProfile(profiles,second);
+  assert.match(expanded.label,/Topografie \/ Distribuție \/ Segmente/);
+  assert.deepEqual(limited.fields[0].groups.map(group=>group.id),['side']);
+  assert(!limited.fields.some(field=>field.id==='contour'));
+  const distribution=expanded.fields[0].groups.find(group=>group.id==='distribution');
+  assert.equal(distribution.scoreable,false);
+  assert.equal(distribution.options,undefined);
+  assert.deepEqual(distribution.groups.map(group=>group.id),['segments']);
+
+  const answer={sections:{findings:{observations:[{...second,profileId:limited.id},
+    {...first,profileId:expanded.id,values:{...first.values,segments:['basal','apical']}}]}}};
+  const grade=()=>gradeStructured(exercise,answer).results.find(result=>result.stepId==='findings').correct;
+  assert(grade());
+  answer.sections.findings.observations[0].profileId=expanded.id;
+  assert(!grade(),'answers must match the selected set of fields');
+  answer.sections.findings.observations[0].profileId=limited.id;
+  delete answer.sections.findings.observations[1].values.extension;
+  assert(!grade());
+  answer.sections.findings.observations[1].values.extension=['central'];
+  answer.sections.findings.observations[1].values.segments=['apical'];
+  assert(!grade());
+
+  const [segments]=location.groups.find(group=>group.id==='distribution').groups;
+  segments.options.reverse();
+  assert.equal(questionSignature(exercise),questionSignature(structuredExercise(grouped,caseWithGroups)));
+  segments.options.push({id:'medial',label:'Medial'});
+  assert.notEqual(questionSignature(exercise),questionSignature(structuredExercise(grouped,caseWithGroups)));
+});
+
 test('structured progress schedules once and keeps the score separate from accuracy counters',()=>{
   const q=structuredExercise(pack,caseData),grade=gradeStructured(q,{sections:{}});
   const record=structuredRecord(null,grade,1000);
   assert.equal(record.attempts,1);assert.equal(record.correct,0);assert.equal(record.identified,0);assert.equal(record.total,4);assert.equal(record.selfAssessed,false);
   const again=structuredRecord(record,{...grade,correct:true,hit:4},2000);
   assert.equal(again.attempts,2);assert.equal(again.correct,1);assert.equal(again.lastCorrect,true);
+});
+
+test('structured exercise skips steps whose authored answers are not in the pack',()=>{
+  const dangling=structuredClone(pack);
+  dangling.cases[0].structured.choices.projection=['missing'];
+  assert(!structuredExercise(dangling,dangling.cases[0]).steps.some(step=>step.id==='projection'),'an answer outside the bank must not be assessed');
+
+  const single=structuredClone(pack);
+  single.curriculum.chapterBanks[0].sections.examination.options=[{id:'rx',label:'Rx torace'}];
+  single.cases[0].structured.choices.examination=['rx'];
+  assert(!structuredExercise(single,single.cases[0]).steps.some(step=>step.id==='examination'),'a single authored option is not an exercise');
+
+  const blank=structuredClone(pack);
+  blank.curriculum.chapterBanks[0].sections.examination.options[1].label='   ';
+  blank.cases[0].structured.choices.examination=['rx'];
+  assert(!structuredExercise(blank,blank.cases[0]).steps.some(step=>step.id==='examination'),'blank labels are not authored content');
+});
+
+test('findings only offer observation types and fields answered for the case',()=>{
+  const extra=structuredClone(pack);
+  const types=extra.curriculum.chapterBanks[0].sections.findings.types;
+  types.push({id:'other',label:'Altă observație',fields:[{id:'size',label:'Mărime',kind:'measurementMm'}]});
+  types.push({id:'unscoreable',label:'Tip fără câmpuri',fields:[]});
+  const example=extra.cases[0];
+  example.structured.observations=[
+    {itemId:'f1',typeId:'opacity',values:{size:12.3,contour:[]}},
+    {itemId:'f2',typeId:'opacity',values:{size:22,topography:[]}},
+    {itemId:'f3',typeId:'other',values:{}},
+    {itemId:'f4',typeId:'opacity',values:{contour:[],size:null}},
+  ];
+  const findings=structuredExercise(extra,example).steps.find(step=>step.id==='findings');
+  assert.deepEqual(findings.expected.map(row=>row.itemId),['f1','f2']);
+  const [profile,...remaining]=observationProfiles(findings);
+  assert.deepEqual(remaining,[],'types without answers and duplicate field sets must not be offered');
+  assert.equal(profile.label,'Opacitate');
+  assert.deepEqual(profile.fields.map(field=>field.id),['size']);
+  assert(!findings.types.some(type=>type.id==='unscoreable'));
+
+  example.structured.observations=example.structured.observations.slice(2);
+  assert(!structuredExercise(extra,example).steps.some(step=>step.id==='findings'),'all blank observations mean no findings step');
+
+  const unscoreable=structuredClone(pack);
+  unscoreable.curriculum.chapterBanks[0].sections.findings.types=[{id:'other',label:'Altă observație',fields:[]}];
+  assert(!structuredExercise(unscoreable,unscoreable.cases[0]).steps.some(step=>step.id==='findings'),'no scoreable types means no findings step');
 });
 
 test('written questions live in the short pool and carry their own signature',()=>{

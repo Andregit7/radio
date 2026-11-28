@@ -94,6 +94,16 @@ npm run verify  # writes verification-results.json
 `npm run check` must pass before `npm run release`. Release stamps `sw.js` `VERSION`
 and rewrites both `release.json` files, so run it **after** the code is final.
 
+`npm run deploy` never reads `dist/` or `studio/`. It publishes `releases/study-site`
+and `releases/studio-site` — snapshots that only `npm run release` writes. Running
+`deploy` without a fresh `release` therefore republishes the previous build, and
+because the deployed `release.json` matches the app's own build id, the in-app
+version check reports "already up to date" while the site is stale. `deploy` now
+compares each staged snapshot's `buildId` against a fresh hash of the sources
+(`tools/build-identity.mjs`) and refuses with the exact pair of ids when they differ.
+
+Order is always: `npm test` → `npm run check` → `npm run release` → `npm run deploy`.
+
 ## Git discipline
 
 The repo is `app/.git`. `.gitignore` already covers `starter-pack/`, `releases/`,

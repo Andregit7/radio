@@ -1,9 +1,11 @@
 import { button, el, icon, modal, toast } from './lib/dom.js';
+import { caseLabel } from './lib/core.js';
 import {
   annotationNumbers, annotationRenderer, annotationsInObservationOrder, autoColour,
   convertAnnotationShape, DEFAULT_LINE_WIDTH, LINE_STYLES, MARK_PALETTE, markColour,
-  MAX_LINE_WIDTH, MIN_LINE_WIDTH, updateAnnotationGeometry,
+  MAX_LINE_WIDTH, MIN_LINE_WIDTH, placeAnnotationLabels, raiseAnnotations, updateAnnotationGeometry,
 } from './lib/annotation-view.js';
+import { radiographTools } from './lib/viewer.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const SHAPES = {
@@ -60,7 +62,20 @@ function swatch(row) {
   return node;
 }
 
-export function annotationWorkbench({ item, pack, files, state, preferences = state, remember, changed, ensureV2, uid, onUpload, onPreview, undoControl, renderNotes }) {
+function colourWheel() {
+  const step = 100 / MARK_PALETTE.length;
+  return `conic-gradient(${MARK_PALETTE.map((colour, index) => `${colour} ${index * step}% ${(index + 1) * step}%`).join(', ')})`;
+}
+
+const autoMark = () => el('span', { class: 'studio-colour-auto-mark', 'aria-hidden': 'true' }, 'A');
+
+function wheelBadge() {
+  const node = el('span', { class: 'studio-colour-wheel', 'aria-hidden': 'true' }, autoMark());
+  node.style.background = colourWheel();
+  return node;
+}
+
+export function annotationWorkbench({ item, pack, files, state, preferences = state, remember, changed, ensureV2, uid, onUpload, onPreview, onDelete, onDeleteImage, undoControl, renderNotes, onNamingChange, onRenameCases }) {
   const settings = preferences.settings ??= { shape: 'ellipse', color: 'auto', pattern: 'none', line: 'solid', width: DEFAULT_LINE_WIDTH };
   const collapsed = preferences.collapsed ??= {};
   const widths = preferences.widths ??= { marks: 21, notes: 31 };
@@ -83,10 +98,17 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   }
 
   let objectUrl, displayedPath, redrawId, frame = 0, gesture = null, liveMark = null, spaceHeld = false, suppressMarkClick = false;
-  let annotationLabels, ordered;
+  let annotationLabels, ordered, visibleMarks = [], layoutWidth, layoutHeight;
   const view = { zoom: 1, x: 0, y: 0 };
   const root = el('div', { class: 'studio-workbench' });
   const ribbonBody = el('div', { class: 'studio-ribbon-body', id: 'studio-ribbon-body' });
+  const replaceRibbon = (...nodes) => {
+    const top = ribbonBody.scrollTop, left = ribbonBody.scrollLeft;
+    ribbonBody.replaceChildren(...nodes);
+    ribbonBody.scrollTop = top;
+    ribbonBody.scrollLeft = left;
+  };
+  const namingTab = button('Generare nume cazuri', () => setRibbonTab('naming'), 'chip');
   const drawTab = button('Desen', () => setRibbonTab('draw'), 'chip');
   const selectionTab = button('Reper selectat', () => setRibbonTab('selection'), 'chip');
   const ribbonToggle = button('', () => {
@@ -95,9 +117,11 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     queueMicrotask(sizeCanvas);
   }, 'studio-panel-toggle', { 'aria-controls': 'studio-ribbon-body' });
   const ribbon = el('section', { class: 'studio-ribbon', 'aria-label': 'Instrumente pentru repere' },
-    el('header', { class: 'studio-ribbon-head' }, el('div', { class: 'studio-ribbon-tabs' }, drawTab, selectionTab),
+    el('header', { class: 'studio-ribbon-head' }, el('div', { class: 'studio-ribbon-tabs' }, namingTab, drawTab, selectionTab),
       el('div', { class: 'studio-ribbon-actions' }, undoControl || null,
-        button([icon('eye', 15), 'Previzualizare'], () => onPreview?.(state.imageId, state.comparisonId), 'chip'), ribbonToggle)), ribbonBody);
+        button([icon('eye', 15), 'Previzualizare'], () => onPreview?.(state.imageId, state.comparisonId), 'chip'),
+        onDelete ? button([icon('trash', 15), 'Șterge cazul'], () => onDelete(), 'chip chip-danger') : null,
+        ribbonToggle)), ribbonBody);
   const binding = el('div', { class: 'studio-bind-notice', role: 'status', 'aria-live': 'polite' });
   const list = el('div', { class: 'studio-mark-list' });
   const selectAll = el('input', { type: 'checkbox', class: 'studio-mark-check studio-select-all',
@@ -115,11 +139,23 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   const selectTool = button(icon('cursor', 17), () => setTool('select'), 'studio-stage-button', { 'aria-label': 'Selectează reperele', title: 'Selectează reperele' });
   const penTool = button(icon('pen', 17), () => setTool('draw'), 'studio-stage-button', { 'aria-label': 'Desenează un reper', title: 'Desenează un reper' });
   const panTool = button(icon('hand', 17), () => setTool('pan'), 'studio-stage-button', { 'aria-label': 'Deplasează imaginea', title: 'Deplasează imaginea (Spațiu + tragere)' });
+  const radiograph = radiographTools(stage, {
+    buttonClass: 'studio-stage-button',
+    canZoom: () => !gesture && Boolean(objectUrl),
+    zoom: (factor, event) => zoomTo(view.zoom * factor, event),
+    onMarksChange: visible => { preferences.marksHidden = !visible; syncMarks(); },
+  });
+  function syncMarks() {
+    const hidden = Boolean(preferences.marksHidden);
+    root.classList.toggle('marks-hidden', hidden);
+    radiograph.syncMarks(visibleMarks.length > 0, !hidden);
+    if (!hidden) layoutLabels(...fitSize());
+  }
   const viewerControls = el('div', { class: 'studio-view-tools' },
     button('−', () => zoomTo(view.zoom / 1.25), 'studio-stage-button', { 'aria-label': 'Micșorează radiografia' }),
     zoomLabel,
     button('+', () => zoomTo(view.zoom * 1.25), 'studio-stage-button', { 'aria-label': 'Mărește radiografia' }),
-    button('Încadrează', resetView, 'studio-stage-button'), selectTool, penTool, panTool);
+    button('Încadrează', resetView, 'studio-stage-button'), selectTool, penTool, panTool, radiograph.marksButton);
   const imageSelect = select('Imagine editată', [], state.imageId, value => switchImage(value));
   const layerSelect = select('Strat afișat', [], '', value => setComparison(value || null));
   const imageHeadTools = el('div', { class: 'studio-pane-head-tools' }, imageSelect, layerSelect);
@@ -253,9 +289,10 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
 
   function syncRibbon() {
     const editing = state.ribbonTab === 'selection' && selectedRows().length > 0;
+    const naming = state.ribbonTab === 'naming';
     selectionTab.disabled = selectedRows().length === 0;
     ribbonBody.hidden = Boolean(preferences.ribbonCollapsed);
-    for (const [target, active] of [[drawTab, !editing], [selectionTab, editing]]) {
+    for (const [target, active] of [[namingTab, naming], [drawTab, !editing && !naming], [selectionTab, editing]]) {
       target.classList.toggle('active', active);
       target.setAttribute('aria-pressed', String(active));
     }
@@ -344,8 +381,8 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
           const colour = value === 'auto' ? autoColour(item.annotations, state.imageId) : value;
           state.pending.style = { ...state.pending.style, color: colour };
           paint();
-          renderRibbon();
         }
+        renderRibbon();
         return;
       }
       if (multi) return;
@@ -357,23 +394,48 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
         updateAnnotation(mark => { mark.style = { ...mark.style, color: value }; }, { reselection: true });
       }
     };
-    const swatch = (value, label, extra = '') => {
-      const node = el('button', { type: 'button', class: `studio-swatch ${extra}`, 'aria-label': label, title: label, disabled: multi });
-      if (value !== 'auto') node.style.backgroundColor = value;
-      const active = value === 'auto' ? currentColour === 'auto' : String(currentColour).toLowerCase() === value.toLowerCase();
-      node.classList.toggle('active', active);
-      node.setAttribute('aria-pressed', String(active));
-      node.addEventListener('click', () => { if (!multi) applyColour(value); });
-      return node;
+    const pickColour = String(settings.color ?? 'auto').toLowerCase();
+    const faceColour = pickColour === 'auto' ? 'auto' : String(currentColour).toLowerCase();
+    const colourLabel = value => {
+      if (value === 'auto') return 'Culoare automată';
+      const index = MARK_PALETTE.indexOf(value);
+      return index === -1 ? `Culoare personalizată ${value}` : `Culoare ${index + 1}`;
     };
-    const colorSwatches = el('span', { class: 'studio-color-swatches', role: 'group', 'aria-label': 'Paletă de culori' },
-      swatch('auto', 'Culoare automată', 'is-auto'),
-      ...MARK_PALETTE.map((color, index) => swatch(color, `Culoare ${index + 1}`)));
-    const colorField = el('input', { type: 'color', value: currentColour === 'auto' ? MARK_PALETTE[0] : currentColour, 'aria-label': 'Culoare personalizată', onchange: event => applyColour(event.target.value) });
-    colorField.classList.toggle('active', currentColour !== 'auto' && !MARK_PALETTE.includes(String(currentColour).toLowerCase()));
-    colorField.disabled = multi;
-    const colourControl = el('div', { class: 'studio-ribbon-control' }, el('span', {}, 'Culoare'),
-      el('span', { class: 'studio-color-controls' }, colorSwatches, colorField));
+    const colourFace = value => {
+      if (value === 'auto') return wheelBadge();
+      const face = el('span', { class: 'studio-colour-fill', 'aria-hidden': 'true' });
+      face.style.backgroundColor = value;
+      return face;
+    };
+    const openColourPicker = () => {
+      let dialog;
+      const close = () => {
+        dialog.close();
+        ribbonBody.querySelector('.studio-colour-trigger')?.focus();
+      };
+      const option = (value, label) => {
+        const active = value === pickColour;
+        const node = el('button', { type: 'button', class: `studio-colour-option${active ? ' active' : ''}`,
+          'aria-label': label, 'aria-pressed': String(active), title: label });
+        node.append(colourFace(value));
+        if (value === 'auto') node.append(el('span', {}, 'Automată'));
+        node.addEventListener('click', () => { applyColour(value); close(); });
+        return node;
+      };
+      const custom = el('input', { type: 'color', value: pickColour === 'auto' ? MARK_PALETTE[0] : pickColour,
+        'aria-label': 'Culoare personalizată', onchange: event => { applyColour(event.target.value); close(); } });
+      const customActive = pickColour !== 'auto' && !MARK_PALETTE.includes(pickColour);
+      dialog = modal('Culoare', el('div', { class: 'studio-colour-picker' },
+        option('auto', 'Culoare automată'),
+        el('div', { class: 'studio-colour-grid', role: 'group', 'aria-label': 'Paletă de culori' },
+          ...MARK_PALETTE.map((colour, index) => option(colour, `Culoare ${index + 1}`))),
+        el('label', { class: `studio-colour-custom${customActive ? ' active' : ''}` }, el('span', {}, 'Culoare personalizată'), custom)),
+      [button('Închide', () => close(), 'button secondary')]);
+    };
+    const colourTrigger = el('button', { type: 'button', class: 'studio-colour-trigger', disabled: multi, onclick: openColourPicker,
+      'aria-label': `${colourLabel(faceColour)}. Deschide paleta de culori`, 'aria-haspopup': 'dialog',
+      title: colourLabel(faceColour) }, colourFace(faceColour));
+    const colourControl = el('div', { class: 'studio-ribbon-control studio-colour-control' }, el('span', {}, 'Culoare'), colourTrigger);
     const fill = select('Umplere', multi ? [['', 'Diverse'], ...Object.entries(FILLS)] : Object.entries(FILLS),
       multi ? (commonValue('pattern') ?? '') : (values.pattern || 'none'), value => { if (value) applyFill(value); });
     fill.disabled = multi ? !rowsSelected.some(mark => CLOSED.has(mark.shape)) : !CLOSED.has(shape);
@@ -389,28 +451,53 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     const attrs = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Aspect' }, colourControl,
       control('Grosime (px)', width), control('Stil linie', line), control('Umplere', fill));
     toolControls = null;
+    if (state.ribbonTab === 'naming') {
+      replaceRibbon(namingPanel());
+      return;
+    }
     if (row) {
       const options = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Reper selectat' }, control('Formă', shapeControl),
         button('Redesenează', () => startRedraw(row), 'chip', { disabled: Boolean(state.pending) }),
         button('Șterge reperul', removeMark, 'chip studio-delete-mark'));
-      ribbonBody.replaceChildren(options, attrs);
+      replaceRibbon(options, attrs);
       return;
     }
     if (multi) {
       const options = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Repere selectate' },
         el('span', { class: 'studio-selection-count' }, `${rowsSelected.length} repere selectate`),
         button('Șterge reperele', removeMark, 'chip studio-delete-mark'));
-      ribbonBody.replaceChildren(options, attrs);
+      replaceRibbon(options, attrs);
       return;
     }
     toolControls = el('div', { class: 'studio-edit-mode', role: 'group', 'aria-label': 'Mod de editare' },
       ...[['draw', 'Desenează'], ['select', 'Selectează']].map(([id, text]) => button(text, () => setTool(id), 'chip', { 'data-tool': id })));
-    const editOptions = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Instrument' }, toolControls, control('Formă', shapeControl),
-      button('Coordonate', openCoordinates, 'chip', { disabled: Boolean(state.pending) }));
+    const editOptions = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Instrument' }, toolControls, control('Formă', shapeControl));
     const images = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Imagini' },
-      button('Adaugă imagine', () => onUpload('primary'), 'chip'), button('Comparații', openComparisons, 'chip'));
-    ribbonBody.replaceChildren(editOptions, attrs, images);
+      button('Adaugă imagine', () => onUpload('primary'), 'chip'),
+      onDeleteImage ? button([icon('trash', 14), 'Șterge imaginea'], () => onDeleteImage(state.imageId), 'chip studio-delete-mark') : null,
+      button('Comparații', openComparisons, 'chip'));
+    replaceRibbon(editOptions, attrs, images);
     setTool(preferences.tool);
+  }
+
+  function namingPanel() {
+    const naming = preferences.naming ??= { mode: 'prefix', prefix: 'Cazul' };
+    const modeSelect = select('Felul numelui', [['prefix', 'Prefix și numărul cazului'], ['diagnosis', 'Diagnosticul și numărul lui']],
+      naming.mode, value => { naming.mode = value; onNamingChange?.(); renderRibbon(); });
+    modeSelect.title = 'Prefix: fiecare caz nou primește prefixul și numărul lui din listă. ' +
+      'Diagnostic: fiecare caz nou primește diagnosticul pozitiv și al câtelea e cu acel diagnostic.';
+    const prefixInput = el('input', { type: 'text', class: 'studio-control studio-naming-prefix', value: naming.prefix,
+      maxlength: 60, placeholder: 'Cazul', 'aria-label': 'Prefixul numelui de caz', onchange: event => {
+        naming.prefix = event.target.value.trim() || 'Cazul';
+        event.target.value = naming.prefix;
+        onNamingChange?.();
+      } });
+    const apply = button([icon('check', 15), 'Redenumește toate cazurile'], () => onRenameCases?.(), 'chip chip-strong');
+    apply.title = 'Regenerează numele tuturor cazurilor existente. Cere confirmare înainte.';
+    return el('div', { class: 'studio-ribbon-group studio-naming-panel', role: 'group', 'aria-label': 'Generare nume cazuri' },
+      control('Felul numelui', modeSelect),
+      naming.mode === 'prefix' ? control('Prefix', prefixInput) : null,
+      onRenameCases ? el('div', { class: 'studio-ribbon-control studio-naming-apply' }, el('span', {}, 'Toate cazurile'), apply) : null);
   }
 
   function relabel() {
@@ -438,15 +525,18 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   function paintMarks() {
     svg.replaceChildren();
     marks.clear();
+    visibleMarks = [];
+    layoutWidth = layoutHeight = 0;
     const renderer = annotationRenderer(svg);
     const comparison = activeComparison();
-    if (comparison && comparison.caseId !== item.id) return;
+    if (comparison && comparison.caseId !== item.id) { syncMarks(); return; }
     const imageId = comparison?.imageId || state.imageId;
     for (const row of ordered.filter(row => row.imageId === imageId)) {
       const number = annotationLabels.get(row.id);
       const className = comparison ? 'studio-comparison-mark' : 'studio-workbench-mark';
       const node = renderer(row, { label: number, interactive: !comparison, className });
       svg.append(node);
+      visibleMarks.push({ row, node });
       if (comparison) continue;
       node.setAttribute('tabindex', '0');
       node.setAttribute('role', 'button');
@@ -459,7 +549,12 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
       });
       marks.set(row.id, node);
     }
-    if (!comparison && state.pending?.imageId === state.imageId) svg.append(renderer(state.pending, { className: 'studio-draft-mark' }));
+    if (!comparison && state.pending?.imageId === state.imageId) {
+      const node = renderer(state.pending, { className: 'studio-draft-mark' });
+      svg.append(node);
+      visibleMarks.push({ row: state.pending, node });
+    }
+    syncMarks();
   }
 
   function paintList() {
@@ -489,11 +584,12 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   }
 
   function paintObservationBadges() {
-    for (const [id, { chips }] of observations) {
+    for (const [id, { chips, relink }] of observations) {
       const linked = ordered.filter(row => row.itemId === id);
       chips.replaceChildren(...linked.map(row => button([swatch(row), annotationLabels.get(row.id)], () => selectMark(row.id, 'observation'), 'studio-observation-chip',
         { 'aria-label': `Selectează reperul ${annotationLabels.get(row.id)}`, 'data-mark-id': row.id })));
       chips.hidden = !linked.length;
+      relink.hidden = linked.length === ordered.length;
     }
   }
 
@@ -533,6 +629,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
         entry.checkbox.checked = select;
       }
     }
+    raiseAnnotations([...marks.values()], mark => ids.has(mark.dataset.annotationId));
     for (const [id, { select, bind, chips }] of observations) {
       const active = id === state.selectedObservationId;
       const pinned = id === state.preboundId;
@@ -562,9 +659,10 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   }
 
   function focusObservation(id) {
-    if (!observations.has(id)) return;
+    const select = observations.get(id)?.select;
+    if (!select) return;
     if (collapsed.notes) setCollapsed('notes', false);
-    scrollWithin(notes, observations.get(id).select.closest('[data-observation-id]') || observations.get(id).select);
+    scrollWithin(notes, select.closest('[data-observation-id]') || select);
   }
 
   function focusList(id) {
@@ -665,6 +763,35 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     }
   }
 
+  function relinkObservation(id) {
+    const candidates = ordered.filter(row => row.itemId !== id);
+    const choices = new Set();
+    const apply = button('Leagă reperele selectate', () => {
+      const targets = item.annotations.filter(row => choices.has(row.id) && row.itemId !== id);
+      if (!targets.length || !itemFor(id)) return;
+      remember();
+      for (const row of targets) row.itemId = id;
+      if (targets.some(row => row.id === state.annotationId)) state.selectedObservationId = id;
+      relabel();
+      changed();
+      dialog.close();
+      paint();
+    }, 'button secondary', { disabled: true });
+    const options = el('div', { class: 'studio-annotation-link-options' }, ...candidates.map(row => {
+      const owner = itemFor(row.itemId)?.text.trim() || 'Constatare fără descriere';
+      const image = item.images.length > 1 ? ` · Imaginea ${item.images.findIndex(image => image.id === row.imageId) + 1}` : '';
+      const checkbox = el('input', { type: 'checkbox', onchange: event => {
+        if (event.target.checked) choices.add(row.id);
+        else choices.delete(row.id);
+        apply.disabled = !choices.size;
+      } });
+      return el('label', {}, checkbox, swatch(row), el('span', {}, `Reper ${annotationLabels.get(row.id)}${image} · ${owner}`));
+    }));
+    const dialog = modal('Leagă repere existente', el('div', { class: 'studio-binding-dialog' },
+      el('p', {}, 'Fiecare reper selectat va trece de la constatarea lui actuală la această observație.'), options),
+    [button('Anulează', () => dialog.close(), 'button ghost'), apply]);
+  }
+
   function observationControls(entry) {
     const select = button('Selectează observația', () => selectObservation(entry.id), 'chip studio-observation-select',
       { title: 'Dublu clic pentru a grupa reperele observației' });
@@ -672,8 +799,9 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     const bind = button('Leagă înainte de desen', () => bindObservation(entry.id), 'chip studio-observation-bind');
     const chips = el('div', { class: 'studio-observation-marks', 'aria-label': 'Repere legate', hidden: true });
     const group = button(icon('grid', 14), () => selectObservation(entry.id, true), 'chip studio-observation-group', { 'aria-label': 'Grupează reperele observației', title: 'Grupează reperele observației' });
-    observations.set(entry.id, { select, bind, chips });
-    return el('div', { class: 'studio-observation-controls' }, el('div', { class: 'studio-observation-actions' }, select, bind, group), chips);
+    const relink = button('Leagă repere existente', () => relinkObservation(entry.id), 'chip');
+    observations.set(entry.id, { select, bind, chips, relink });
+    return el('div', { class: 'studio-observation-controls' }, el('div', { class: 'studio-observation-actions' }, select, bind, group, relink), chips);
   }
 
   function removeObservation(id) {
@@ -743,23 +871,6 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
       pattern: CLOSED.has(shape) ? settings.pattern : 'none', width: settings.width, line: settings.line };
   }
 
-  function openCoordinates() {
-    if (state.pending) return;
-    if (activeComparison()) setComparison(null);
-    const values = [['X', '.40'], ['Y', '.40'], ['Lățime', '.10'], ['Înălțime', '.10']].map(([label, value]) =>
-      [label, el('input', { type: 'number', class: 'studio-control', min: 0, max: 1, step: '.001', value })]);
-    const dialog = modal('Adaugă o elipsă prin coordonate', el('div', { class: 'studio-coordinate-controls' }, ...values.map(([label, input]) => control(label, input))),
-      [button('Adaugă elipsa', () => {
-        const [x, y, w, h] = values.map(([, input]) => input.valueAsNumber);
-        if (![x, y, w, h].every(number => Number.isFinite(number) && number >= 0) || !w || !h || x + w > 1 || y + h > 1) {
-          toast('Completează coordonate între 0 și 1. Elipsa trebuie să încapă în imagine.', true);
-          return;
-        }
-        dialog.close();
-        proposeMark({ shape: 'ellipse', ...draftGeometry('ellipse', [x, y], [x + w, y + h]) }, drawStyle('ellipse'));
-      })]);
-  }
-
   function refreshImageSelect() {
     const entries = item.images.map((image, index) => [image.id, `${index + 1}. ${image.role === 'comparison' ? 'Comparație' : 'Principală'}`]);
     if (entries.length !== imageSelect.options.length || entries.some(([id, label], index) =>
@@ -812,7 +923,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
 
   function openComparisons() {
     const comparisonList = el('div', { class: 'studio-comparison-entries' });
-    const caseSelect = select('Caz de comparație', pack.cases.map(row => [row.id, row.title]), item.id, refreshTargets);
+    const caseSelect = select('Caz de comparație', pack.cases.map(row => [row.id, caseLabel(pack, row)]), item.id, refreshTargets);
     const imageSelect = select('Imagine de comparație', [], '', () => {});
     const label = el('input', { type: 'text', class: 'studio-control', placeholder: 'Ex. Aspect normal', maxlength: 120 });
     function refreshTargets() {
@@ -821,6 +932,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
       imageSelect.replaceChildren(...candidates.map((image, index) => choice(image.id, `${index + 1}. ${image.role === 'comparison' ? 'Comparație' : 'Principală'}`)));
     }
     function refreshRows() {
+      const top = comparisonList.scrollTop;
       comparisonList.replaceChildren(...(item.comparisons || []).map(row => el('div', { class: 'studio-comparison-entry' },
         el('span', {}, row.label), button('Arată', () => { dialog.close(); setComparison(row.id); }, 'chip'),
         button(icon('close', 14), () => {
@@ -831,6 +943,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
           refreshLayers();
           refreshRows();
         }, 'chip', { 'aria-label': `Șterge comparația ${row.label}` }))));
+      comparisonList.scrollTop = top;
     }
     function addComparison() {
       if (!imageSelect.value) { toast('Alege o imagine de comparație.', true); return; }
@@ -887,6 +1000,13 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     return [image.width * scale, image.height * scale];
   }
 
+  function layoutLabels(width, height) {
+    if (preferences.marksHidden || (width === layoutWidth && height === layoutHeight)) return;
+    layoutWidth = width;
+    layoutHeight = height;
+    placeAnnotationLabels(visibleMarks, width, height);
+  }
+
   function sizeCanvas() {
     const [width, height] = fitSize();
     if (!width || !height) return;
@@ -898,6 +1018,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     canvas.style.height = `${height}px`;
     canvas.style.left = `${(stage.clientWidth - width) / 2 + view.x}px`;
     canvas.style.top = `${(stage.clientHeight - height) / 2 + view.y}px`;
+    layoutLabels(width, height);
     syncCursor();
   }
 
@@ -920,10 +1041,14 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     zoomTo(1);
   }
 
+  function canPan() {
+    const [width, height] = fitSize();
+    return width > stage.clientWidth + 1 || height > stage.clientHeight + 1;
+  }
+
   function syncCursor() {
-    const pannable = view.zoom > 1;
     const handMode = preferences.tool === 'pan' || spaceHeld || Boolean(activeComparison());
-    stage.classList.toggle('is-pannable', pannable && handMode);
+    stage.classList.toggle('is-pannable', canPan() && handMode);
     stage.classList.toggle('is-panning', gesture?.kind === 'pan');
     stage.classList.toggle('is-drawing', preferences.tool === 'draw' && !spaceHeld && !activeComparison() && !state.pending);
     selectTool.classList.toggle('active', preferences.tool === 'select');
@@ -972,7 +1097,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     if (gesture || !event.isPrimary || (event.button !== 0 && event.button !== 1) || !objectUrl) return;
     const onShape = event.target.closest?.('.studio-workbench-mark');
     const pan = preferences.tool === 'pan' || spaceHeld || event.button === 1 || Boolean(activeComparison());
-    if (pan && view.zoom > 1) {
+    if (pan && canPan()) {
       gesture = { kind: 'pan', id: event.pointerId, x: event.clientX, y: event.clientY, baseX: view.x, baseY: view.y };
     } else {
       if (pan || (onShape && !redrawId) || preferences.tool !== 'draw' || !canvas.contains(event.target)) return;
@@ -1020,11 +1145,6 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   });
   stage.addEventListener('pointercancel', clearGesture);
   stage.addEventListener('lostpointercapture', clearGesture);
-  stage.addEventListener('wheel', event => {
-    if (gesture || !event.deltaY) return;
-    event.preventDefault();
-    zoomTo(view.zoom * (event.deltaY < 0 ? 1.15 : 1 / 1.15), event);
-  }, { passive: false });
   imageBody.addEventListener('keydown', event => {
     if (event.key === '[' || event.key === ']') {
       cycleLayer(event.key === '[' ? -1 : 1);
@@ -1095,13 +1215,15 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   window.addEventListener('pointerup', endMarquee);
   window.addEventListener('pointercancel', endMarquee);
 
-  const noteContent = renderNotes({ observationControls, bindObservation, removeObservation });
+  const noteContent = renderNotes({ observationControls, removeObservation, refreshObservationOrder: paint });
   if (noteContent) notes.append(noteContent);
   notes.addEventListener('input', event => {
-    const row = event.target.closest('textarea')?.closest('[data-observation-id]');
+    const input = event.target.closest('textarea');
+    const row = input?.closest('[data-observation-id]');
     if (!row) return;
     const id = row.dataset.observationId;
     const observation = itemFor(id);
+    if (!observation) return;
     for (const annotation of ordered.filter(entry => entry.itemId === id)) {
       const number = annotationLabels.get(annotation.id);
       marks.get(annotation.id)?.setAttribute('aria-label', `Reper ${number}: ${observation.text || SHAPES[annotation.shape]}`);

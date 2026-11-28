@@ -35,6 +35,8 @@ export function icon(name,size=20){
     clock:['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20','M12 6v6l4 2'],image:['M3 3h18v18H3z','m3 16 5-5 4 4 3-3 6 6','M16 7h.01'],
     refresh:['M20 11a8 8 0 1 0-.6 4','M20 4v7h-7'],
     menu:['M4 5h16v14H4z','M10 5v14'],
+    trash:['M4 7h16','M9 7V4h6v3','M6 7l1 13h10l1-13','M10 11v6','M14 11v6'],
+    grip:['M9 7h.01','M15 7h.01','M9 12h.01','M15 12h.01','M9 17h.01','M15 17h.01'],
   };
   const node=document.createElementNS('http://www.w3.org/2000/svg','svg');
   for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))node.setAttribute(k,v);
@@ -42,8 +44,56 @@ export function icon(name,size=20){
 }
 let toastTimer;
 export function toast(message,error=false){const target=document.getElementById('notice');target.textContent=message;target.className=`toast visible ${error?'error':''}`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>target.classList.remove('visible'),5500);}
-export function modal(title,body,actions=[]){
-  const dialog=document.getElementById('modal');
+export function modal(title,body,actions=[],{stacked=false}={}){
+  const dialog=stacked?el('dialog'):document.getElementById('modal');
   dialog.replaceChildren(el('div',{class:'modal-head'},el('h2',{},title),button(icon('close'),()=>dialog.close(),'icon-button',{'aria-label':'Închide'})),body,el('div',{class:'modal-actions'},...actions));
+  if(stacked && !dialog.isConnected){
+    document.body.append(dialog);
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  }
   if(!dialog.open)dialog.showModal();return dialog;
+}
+
+export function observationFieldControls(fields, values, setValue, { scoreableOnly = false } = {}) {
+  return fields.flatMap(field => {
+    const groups = observationFieldControls(field.groups || [], values, setValue, { scoreableOnly });
+    const control = scoreableOnly && field.scoreable === false
+      ? null
+      : observationFieldControl(field, values, setValue, groups.length ? 'Variante directe' : field.label);
+    if (!groups.length) return control ? [control] : [];
+    return [el('fieldset', { class: 'observation-answer-group' },
+      el('legend', {}, field.label), control, ...groups)];
+  });
+}
+
+function observationFieldControl(field, values, setValue, label) {
+  const value = values[field.id];
+  const options = field.options || [];
+  if (field.kind === 'measurementMm') {
+    const input = el('input', { class: 'select', type: 'number', min: '0.1', max: '2000', step: '0.1', value: value ?? '',
+      oninput: event => {
+        const number = Math.round(Number(event.target.value) * 10) / 10;
+        setValue(field.id, number > 0 && number <= 2000 ? number : undefined);
+      },
+    });
+    return el('label', { class: 'observation-answer-field' }, el('span', {}, `${label} (mm)`), input);
+  }
+  if (!options.length) return null;
+  const selectedIds = Array.isArray(value) ? value : [];
+  if (field.kind === 'single') {
+    const select = el('select', { class: 'select', onchange: event => setValue(field.id, event.target.value ? [event.target.value] : undefined) },
+      el('option', { value: '' }, 'Necompletat'),
+      ...options.map(option => el('option', { value: option.id, selected: selectedIds[0] === option.id }, option.label)));
+    return el('label', { class: 'observation-answer-field' }, el('span', {}, label), select);
+  }
+  const checks = options.map(option => el('label', {},
+    el('input', { type: 'checkbox', checked: selectedIds.includes(option.id), onchange: event => {
+      const current = values[field.id];
+      const selected = new Set(Array.isArray(current) ? current : []);
+      if (event.target.checked) selected.add(option.id);
+      else selected.delete(option.id);
+      setValue(field.id, selected.size ? [...selected] : undefined);
+    }}), option.label));
+  return el('fieldset', { class: 'observation-answer-field' },
+    el('legend', {}, label), el('div', { class: 'structured-checks' }, ...checks));
 }

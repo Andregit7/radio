@@ -46,8 +46,31 @@
   flex: none;
 }
 
+.studio-course-pack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 18px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.studio-course-pack h2 {
+  font-size: 15px;
+}
+
+.studio-course-pack p,
+.studio-workspace-source {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .studio-launch-current {
-  margin-top: 16px;
+  min-width: 0;
   color: var(--muted);
   font-size: 12px;
   overflow-wrap: anywhere;
@@ -58,14 +81,30 @@
 }
 
 .studio-launch-preferences {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  display: grid;
+  gap: 10px;
   margin-top: 26px;
   border-top: 1px solid var(--line);
   padding-top: 16px;
+}
+
+.studio-launch-preferences-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.studio-launch-preferences-row .theme-control {
+  flex: none;
+}
+
+.studio-launch-preferences-row .studio-launch-current {
+  flex: 1 1 140px;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .studio-launch-status {
@@ -73,14 +112,9 @@
   font-size: 12px;
 }
 
-.studio-launch-preferences-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
 .studio-launch-preferences .credits-button {
+  flex: none;
+  margin-left: auto;
   min-height: 36px;
   padding: 6px 12px;
   font-size: 12px;
@@ -113,6 +147,27 @@
 .studio-draft-choice:focus-visible {
   border-color: var(--selected-line);
   background: var(--selected);
+}
+
+.studio-draft-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.studio-draft-row .studio-draft-choice {
+  flex: 1;
+  min-width: 0;
+}
+
+.studio-draft-delete {
+  flex: none;
+  color: var(--red);
+}
+
+.studio-draft-delete:hover {
+  background: var(--danger-surface);
+  color: var(--red);
 }
 
 .studio-draft-choice strong,
@@ -173,8 +228,20 @@
     grid-template-columns: 1fr;
   }
 
-  .studio-launch-preferences-actions {
-    width: 100%;
-    justify-content: space-between;
+  .studio-launch-preferences-row {
+    gap: 10px;
+  }
+
+  .studio-launch-preferences-row .theme-control {
+    flex-wrap: wrap;
+  }
+
+  .studio-launch-preferences-row .studio-launch-current {
+    flex: 1 1 100%;
+    order: 3;
+    overflow: visible;
+    text-align: left;
+    text-overflow: clip;
+    white-space: normal;
   }
 }

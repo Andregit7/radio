@@ -1,17 +1,23 @@
 # Pack contract · versions 1 and 2
 
-The executable validator is `dist/js/schema.js`. The contract does not depend on the interface, on question order or on the spaced-review algorithm. Version 1 remains readable. Version 2 adds typed findings, authored chapter banks, comparison layers, mark styles and written questions; a v1 client strips those fields, so Studio promotes a draft to v2 as soon as one is used.
+The executable validator is `dist/js/schema.js`. Version 1 remains readable. Version 2 supports comparison layers, linked differentials and mark styles. It also describes the legacy chapter-bank and structured observation fields used by older packs.
 
 ## Archive
 
 ```text
 pack.json
-questions.json (optional)
+questions.json (legacy, optional)
 images/caz-001.jpeg
 images/caz-002.png
 ```
 
 Standard ZIP is accepted, stored or deflate, without encryption, ZIP64, multiple volumes, symbolic links, duplicate names or unused files. Paths are relative ASCII, use `/`, and contain no `..`, `\`, URL schemes or absolute directories. Accepted images are PNG and JPEG; imported SVG, HTML and JavaScript are not executed or displayed as material.
+
+## Hosted course pack
+
+Study and Studio discover the official course through `default-pack.json` at the root of the RadioEasy GitHub Pages site. The feed contains `{id, title, revision, path, cases, bytes, sha256}`. The path points to an immutable `.study.zip` directly inside `packs/`. The ZIP digest and its declared pack identity must match the announcement.
+
+Keep the pack ID stable and increase the numeric revision with each published edit. `npm run publish:pack -- <study-zip>` generates the feed and archive path. These assets are independent of the service-worker shell release. The archive uses the portable Study format. The apps assign official status only through the verified download flow. A ZIP imported from disk is personal even when its bytes match the current official ZIP.
 
 ## pack.json
 
@@ -26,7 +32,7 @@ Standard ZIP is accepted, stored or deflate, without encryption, ZIP64, multiple
 
 A chapter has `{id, label}`. A domain has `{id, label, chapterIds}`. Domains may share the same chapters; images are not duplicated. There are no hardcoded assumptions about colloquium I/II or the final exam.
 
-A diagnosis has `{id, label, chapterIds, keywords}`. The full label is displayed and searchable. Optional keywords add search terms for the same diagnosis ID. Import reads legacy `aliases` as keywords when the `keywords` field is absent. Exports write `keywords`. A concept with a different meaning gets a different ID. A spelling change keeps the existing ID.
+A diagnosis has `{id, label, chapterIds, keywords}`. Study reveals the full label as the reference for a submitted answer. Optional legacy keywords remain portable. Import reads legacy `aliases` as keywords when the `keywords` field is absent. A concept with a different meaning gets a different ID. A spelling change keeps the existing ID.
 
 A case has:
 
@@ -34,11 +40,11 @@ A case has:
 - `source: {document, page}` and `referenceText`, for the transcription kept;
 - `images: [{id, path, width, height, sha256?, role?}]`; in v2 `role` is `primary` (default) or `comparison`, and each case keeps at least one primary;
 - `sections: [{id, label, items: [{id, text, targetCaseId?}], status}]`;
-- `comparisons`, `structured`, `annotations` and `completeness` (v2 for the first two).
+- `comparisons` (v2), `annotations` and `completeness`.
 
-The sections are `examination`, `projection`, `findings`, `diagnosis`, `differentials`, `investigations`. A section without text is displayed as unspecified, with no automatic completion. `completeness` can be `full`, `partial` or `diagnosis-only`; it indicates the presence of data, not medical validation.
+The sections are `examination`, `projection`, `findings`, `diagnosis`, `differentials`, `investigations`. An empty section appears as unspecified in the atlas. In full interpretation, each reference note receives its own score from the learner. `completeness` can be `full`, `partial` or `diagnosis-only` and indicates the presence of data.
 
-`diagnosisIds: []` keeps the case for study, without an automatic question. Several IDs represent diagnoses that must be selected together.
+`diagnosisIds` gives the canonical diagnoses for the diagnosis exercise. Several IDs provide a combined reference. When the case has diagnosis notes, they can also supply a reference. Cases without one remain available in the atlas.
 
 ## Annotations
 
@@ -62,9 +68,11 @@ All coordinates are normalised to the 0–1 range. Other accepted shapes are `re
 
 Version 2 marks may carry `style: {color?, pattern?, width?, line?}`. `color` is `#RRGGBB`. `pattern` is `none`, `diagonal`, `dots`, `vertical` or `horizontal`, with fills available for `ellipse`, `rect` and `polygon`. `width` is a stroke thickness from 1 to 12 CSS pixels. `line` is `solid`, `dotted`, `dashed`, `dash-dot` or `double`. Legacy marks keep the default color and stroke. Studio stores the selected style per mark. Both apps number marks across the case images in the order of their linked text items.
 
-Every annotation linked to a `findings` item feeds the numbered-regions and matching exercises, in observation order. Those exercises need a one-to-one link between a region and an observation: duplicate links to the same observation, or fewer regions than the exercise minimum, disable the method for that case. The reader has an independent `Repere` toggle and named comparison layers; comparison-only images never enter ordinary image tabs or graded prompts.
+The reader has a `Repere` toggle and named comparison layers. It lists comparison-only images in the comparison controls.
 
-## Chapter banks (v2)
+## Legacy chapter banks (v2)
+
+Study and Studio still open these packs. The apps convert authored choices, observation details and section notes to plain case notes. Existing note IDs and annotation links are preserved. New Studio exports omit the bank and structured fields.
 
 `curriculum.chapterBanks` holds reusable, chapter-specific answer variants:
 
@@ -88,9 +96,11 @@ Every annotation linked to a `findings` item feeds the numbered-regions and matc
 }
 ```
 
-The choice sections are `examination`, `projection`, `differentials` and `investigations`; each bank option has a stable ID. `findings` defines observation types, each with fields. A field is `single`, `multiple` or `measurementMm`. IDs are scoped to their field or section and must not be reused for another meaning.
+The choice sections are `examination`, `projection`, `differentials` and `investigations`. Each bank option has a stable ID. `findings` defines observation types with `single`, `multiple` or `measurementMm` fields.
 
-## Structured case findings (v2)
+A choice field can have direct `options`, nested `groups`, or both. Each named subgroup has its own ID and `single` or `multiple` mode for its direct options and can contain further groups. Groups represent independent answers. For example, a topography field can group anatomic compartment, distribution, and symmetry, each with a separate choice mode. A numeric field has neither options nor groups. Field and group IDs are unique within an observation type. Option IDs are scoped to their immediate field, subgroup, or choice section.
+
+## Legacy structured case findings (v2)
 
 ```json
 "structured": {
@@ -106,9 +116,7 @@ The choice sections are `examination`, `projection`, `differentials` and `invest
 }
 ```
 
-An observation links an existing `findings` item to a chapter type. `values` contains only keyed fields; an omitted field is unassessed, not assumed negative. `measurementMm` values are positive numbers rounded to 0.1 mm. Notes are plain text and never become questions, distractors or grading input. The positive diagnosis remains `case.diagnosisIds`; differential labels are never correct diagnoses. `status` is `draft` or `source-derived`; a legacy `reviewed` value is read as `source-derived` on import.
-
-Study derives structured exercises from non-draft cases. It asks `examination` → `projection` → `findings` → `diagnosis` → `differentials` → `investigations`, skipping unkeyed parts. Choice steps use exact ID sets. Findings are matched one-to-one by type and keyed fields (ignoring unkeyed submitted fields), so repeated observation types cannot receive double credit. The guided review reveals one step before continuing, while the exam simulation reveals nothing until final submission. A structured attempt updates one spaced-review record; free-text notes and authored written questions stay outside automatic accuracy.
+An observation links an existing `findings` item to a chapter type. `values` is keyed directly by field or subgroup ID, regardless of nesting depth. An omitted field or subgroup supplies no value. `measurementMm` values are positive numbers rounded to 0.1 mm. The note carries supplemental text. `status` is `draft` or `source-derived`. Import reads the legacy `reviewed` value as `source-derived`.
 
 ## Comparisons and linked differentials (v2)
 
@@ -128,7 +136,9 @@ A differential item may add `targetCaseId`:
 
 The target is another case in the same pack, never the current case. Study opens it in a closeable preview without changing the route, visit state or reading position. Unlinked differential text remains prose.
 
-## questions.json
+## Legacy questions.json
+
+Import still accepts an optional `questions.json` for older archives. These questions do not appear in study sessions. Studio omits `questions.json` from new exports.
 
 | Field | Content |
 |---|---|
@@ -136,16 +146,14 @@ The target is another case in the same pack, never the current case. Study opens
 | `packId`, `revision` | Must match the pack exactly |
 | `items` | The list of session-independent MCQs and written questions |
 
-An MCQ has `id, caseId, sectionId, kind:'mcq', prompt, options:[{id,label,feedback}], correctOptionIds, feedback`. Grading compares exact sets of IDs; the order of options does not affect the key. Several correct IDs enable multiple selection.
-
-A written question has `id, caseId, sectionId, kind:'written', prompt, rubric`. It has no options and is never graded automatically. The author's `rubric` is shown only after the answer is submitted; the learner may record one self-check per attempt, kept in `selfAssessments` with kind `written` and outside automatic accuracy.
-
-Every authored question in the bank is eligible for a session. Notes never generate MCQs or written questions; an author writes them explicitly. A legacy `reviewStatus` field is a leftover of an earlier authoring workflow: import ignores it instead of rejecting the bank, so older packs and question banks keep loading.
-
-Selecting the diagnosis from the catalogue does not require a question in the bank: it uses the catalogue and the case references directly. For other reasoning, the author writes the alternatives explicitly.
+An MCQ has `id, caseId, sectionId, kind:'mcq', prompt, options:[{id,label,feedback}], correctOptionIds, feedback`. A written question has `id, caseId, sectionId, kind:'written', prompt, rubric`. Import ignores the retired `reviewStatus` field.
 
 ## Compatibility and backup
 
 IDs use ASCII letters/digits and `.`, `_`, `:`, `-`, with a maximum of 120 characters. Do not reuse an ID for another case, another diagnosis or another observation. A published correction changes `revision` and keeps the IDs with the same meaning.
 
-The progress backup is separate, with `format:'radiology-learning-backup'`, `version:1` or `2`. It is not part of a shared pack. Version 1 stays importable; version 2 is written when `progress` contains `structured` or `selfAssessments` contains `written`. The optional `selfAssessments` field keeps self-assessments written separately from `progress`; old backups, without this field, remain valid. Structured records carry `identified`/`total` and `selfAssessed:false`; written self-checks stay in `selfAssessments` with `selfAssessed:true`. The full backup contains `backup.json` and the packs in `packs/000/`, `packs/001/` etc. It does not include unfinished sessions or Studio projects.
+The progress backup is separate and uses `format:'radiology-learning-backup'`. Versions 1 and 2 remain importable, including older backups with legacy automatic or self-assessed results. An interpretation record in `selfAssessments` can include `scores: [{id, score}]`, where each `score` is an integer from 0 to 10.
+
+The full ZIP backup includes `backup.json` plus one directory of material per pack under `packs/`. The `packFolders` entries carry `{folder, id, packId, revision}`. `id` identifies the installation and its learning data, while `packId` matches the portable `pack.json` ID. Older backups use `id` for both and omit `packId`. Study restores embedded course material as personal material and leaves the installed GitHub course intact. Studio can extract a selected pack from the ZIP for editing. Only the pack material goes into the Studio draft.
+
+Restore rules follow from that catalog. A `packId` entry restores under its portable ID, and an existing personal pack with the same ID keeps its own material and learning. An official entry is restored into a `~restored:` slot, never over a verified installation, and a further `~restored:` entry from the same backup takes the next free numbered slot. Learning keys follow whichever ID the material received, so re-exporting and restoring the result stays stable.

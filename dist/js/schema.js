@@ -14,6 +14,24 @@ const oneOf = (value, values) => values.includes(value);
 export const safePath = value => typeof value === 'string' && value.length <= 220 &&
   /^[a-zA-Z0-9_./-]+$/.test(value) && !value.startsWith('/') && !value.includes('..') && !value.includes('//') && !value.endsWith('/');
 
+export const coursePackId = packId => `~course:${packId}`;
+export const restoredPackId = (packId, slot = 1) => `~restored:${packId}${slot === 1 ? '' : `~${slot}`}`;
+
+export function isRestoredPackId(localId, packId) {
+  if (typeof localId !== 'string') return false;
+  const base = restoredPackId(packId);
+  return localId === base || (localId.startsWith(`${base}~`) && /^[1-9]\d{0,5}$/.test(localId.slice(base.length + 1)) &&
+    Number(localId.slice(base.length + 1)) > 1);
+}
+
+export function validStudyPackId(localId) {
+  if (typeof localId !== 'string') return false;
+  if (localId.startsWith('~course:')) return id(localId.slice('~course:'.length));
+  if (!localId.startsWith('~restored:')) return id(localId);
+  const packId = localId.slice('~restored:'.length).split('~')[0];
+  return id(packId) && isRestoredPackId(localId, packId);
+}
+
 const SECTION_IDS = ['examination', 'projection', 'findings', 'diagnosis', 'differentials', 'investigations'];
 const CHOICE_SECTIONS = ['examination', 'projection', 'differentials', 'investigations'];
 const SHAPES = ['ellipse', 'rect', 'polygon', 'arrow'];
@@ -24,12 +42,42 @@ const HEX_COLOUR = /^#[0-9a-f]{6}$/i;
 export const LINE_STYLES = Object.freeze(['solid', 'dotted', 'dashed', 'dash-dot', 'double']);
 export const MIN_LINE_WIDTH = 1;
 export const MAX_LINE_WIDTH = 12;
+export const OBSERVATION_FIELD_LIMITS = Object.freeze({ perLevel: 24, perType: 256, levels: 8, options: 64 });
+
+export function observationFields(fields = []) {
+  return fields.flatMap(field => [field, ...observationFields(field.groups)]);
+}
 
 export function parseJSON(value, max = LIMITS.json) {
   requireThat(typeof value === 'string' && new TextEncoder().encode(value).length <= max, 'Fișierul JSON depășește limita permisă.');
   try { return JSON.parse(value, (key, item) => {
     requireThat(!['__proto__', 'prototype', 'constructor'].includes(key), 'Cheie JSON nesigură.'); return item;
   }); } catch (error) { throw new Error(`JSON invalid: ${error.message}`); }
+}
+
+export function studyBackupPacks(raw, files) {
+  requireThat(raw?.format === 'radiology-learning-backup' && [1, 2].includes(raw.version), 'Backup de progres incompatibil.');
+  requireThat(list(raw.packFolders, 100), 'Lista pachetelor din backup este invalidă.');
+  const byFolder = new Map(), localIds = new Set();
+  for (const entry of raw.packFolders) {
+    requireThat(object(entry) && typeof entry.folder === 'string' && /^packs\/[0-9]{3}\/$/.test(entry.folder) &&
+      !byFolder.has(entry.folder), 'Director de backup invalid.');
+    const packId = entry.packId ?? entry.id;
+    requireThat(id(packId) && typeof entry.revision === 'string' && entry.revision.length < 100 &&
+      (entry.id === packId || entry.id === coursePackId(packId) || isRestoredPackId(entry.id, packId)) &&
+      !localIds.has(entry.id), 'Identificare de pachet contradictorie în backup.');
+    localIds.add(entry.id);
+    byFolder.set(entry.folder, { folder: entry.folder, id: entry.id, packId, revision: entry.revision, files: new Map() });
+  }
+  for (const [name, data] of files) {
+    if (name === 'backup.json') continue;
+    const entry = byFolder.get(name.slice(0, 10));
+    requireThat(entry, 'Backupul conține fișiere nerecunoscute.');
+    entry.files.set(name.slice(entry.folder.length), data);
+  }
+  const entries = [...byFolder.values()];
+  requireThat(entries.every(entry => entry.files.has('pack.json')), 'Lipsește pack.json dintr-un director de backup.');
+  return entries;
 }
 
 function points(row, minimum) {
@@ -72,23 +120,38 @@ export function validateAnnotation(row, imageIds, itemIds, version = 1) {
     label: text(row.label, 80) ? row.label : '' };
 }
 
+function validateObservationFields(fields, ids = new Set(), level = 1) {
+  const { perLevel, perType, levels, options: optionLimit } = OBSERVATION_FIELD_LIMITS;
+  requireThat(level <= levels && list(fields, perLevel), 'Sunt prea multe niveluri sau câmpuri de observație.');
+  return fields.map(field => {
+    requireThat(object(field) && id(field.id) && text(field.label, 400) && field.label.trim() &&
+      oneOf(field.kind, level === 1 ? ['single', 'multiple', 'measurementMm'] : ['single', 'multiple']), 'Câmp de observație invalid.');
+    requireThat(!ids.has(field.id) && ids.size < perType, 'Câmpuri de observație duplicate sau prea numeroase.');
+    ids.add(field.id);
+    const { id: fieldId, label, kind } = field;
+    if (kind === 'measurementMm') {
+      requireThat(field.options === undefined && field.groups === undefined, 'Un câmp numeric nu are variante sau subgrupuri.');
+      return { id: fieldId, label, kind };
+    }
+    const options = field.options === undefined ? [] : field.options;
+    requireThat(list(options, optionLimit) &&
+      options.every(option => object(option) && id(option.id) && text(option.label, 400) && option.label.trim()) &&
+      unique(options), 'Variantele câmpului sunt invalide.');
+    const groups = field.groups === undefined ? [] : validateObservationFields(field.groups, ids, level + 1);
+    requireThat(options.length || groups.length, 'Câmpul are nevoie de cel puțin o variantă sau un subgrup.');
+    return { id: fieldId, label, kind,
+      ...(options.length ? { options: options.map(option => ({ id: option.id, label: option.label })) } : {}),
+      ...(groups.length ? { groups } : {}),
+    };
+  });
+}
+
 function validateBankSection(chapterId, sectionId, raw) {
   if (sectionId === 'findings') {
     requireThat(object(raw) && list(raw.types, 40) && unique(raw.types), `Tipurile de observații pentru ${chapterId} sunt invalide.`);
     const types = raw.types.map(type => {
-      requireThat(object(type) && id(type.id) && text(type.label, 400) && type.label.trim() && list(type.fields, 24) && unique(type.fields), 'Tip de observație invalid.');
-      const fields = type.fields.map(field => {
-        requireThat(object(field) && id(field.id) && text(field.label, 400) && field.label.trim() &&
-          oneOf(field.kind, ['single', 'multiple', 'measurementMm']), 'Câmp de observație invalid.');
-        if (field.kind === 'measurementMm') {
-          requireThat(field.options === undefined, 'Un câmp numeric nu are variante.');
-          return { id: field.id, label: field.label, kind: field.kind };
-        }
-        requireThat(list(field.options, 64) && field.options.length && unique(field.options) &&
-          field.options.every(option => object(option) && id(option.id) && text(option.label, 400) && option.label.trim()), 'Variantele câmpului sunt invalide.');
-        return { id: field.id, label: field.label, kind: field.kind, options: field.options.map(option => ({ id: option.id, label: option.label })) };
-      });
-      return { id: type.id, label: type.label, fields };
+      requireThat(object(type) && id(type.id) && text(type.label, 400) && type.label.trim(), 'Tip de observație invalid.');
+      return { id: type.id, label: type.label, fields: validateObservationFields(type.fields) };
     });
     return { types };
   }
@@ -105,7 +168,7 @@ function bankIndex(bank) {
   }
   const types = new Map();
   for (const type of bank.sections.findings?.types || []) {
-    types.set(type.id, { ...type, fieldsById: new Map(type.fields.map(field => [field.id, field])) });
+    types.set(type.id, { ...type, fieldsById: new Map(observationFields(type.fields).map(field => [field.id, field])) });
   }
   return { choices: index, types };
 }
@@ -216,7 +279,8 @@ export function validatePack(raw) {
             requireThat(Number.isFinite(value) && value > 0 && value <= 2000, 'Măsurarea este invalidă.');
             values[fieldId] = Math.round(value * 10) / 10;
           } else {
-            requireThat(list(value, 64) && value.length && new Set(value).size === value.length && value.every(optionId => field.options.some(option => option.id === optionId)), 'Selecțiile câmpului sunt invalide.');
+            requireThat(list(value, OBSERVATION_FIELD_LIMITS.options) && value.length && new Set(value).size === value.length &&
+              field.options && value.every(optionId => field.options.some(option => option.id === optionId)), 'Selecțiile câmpului sunt invalide.');
             if (field.kind === 'single') requireThat(value.length === 1, 'Câmpul admite o singură variantă.');
             values[fieldId] = [...value];
           }

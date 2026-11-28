@@ -8,6 +8,7 @@ Thumbs.db
 starter-pack/
 dist/packs/
 dist/starter.json
+dist/default-pack.json
 releases/
 test-results/
 dist/release.json

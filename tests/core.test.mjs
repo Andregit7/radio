@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalise,searchCatalogue,gradeAnswer,scheduleReview,chooseQuestions,progressKey,questionSignature,matchingProgress,availableQuestions,DAY} from '../dist/js/core.js';
+import {normalise,searchCatalogue,gradeAnswer,scheduleReview,chooseQuestions,progressKey,questionSignature,matchingProgress,availableQuestions,DAY,caseTitles,caseLabel,caseTitle,diagnosisRank} from '../dist/js/core.js';
 const chapters=[{id:'respiratory',label:'Respirator'},{id:'renal',label:'Renal'}];
 const diagnoses=[{id:'endo',label:'Cancer bronhopulmonar endobronșic',chapterIds:['respiratory'],aliases:['CBP endobronsic']},{id:'exo',label:'Cancer bronhopulmonar exobronșic',chapterIds:['respiratory'],aliases:[]},{id:'horse',label:'Rinichi în potcoavă',chapterIds:['renal'],aliases:[]}];
 test('Romanian search handles legacy and modern diacritics, punctuation and case',()=>{
@@ -50,6 +50,33 @@ test('changed answer keys invalidate scheduling but stable option order does not
   assert.equal(matchingProgress(record,{...q,options:[...q.options].reverse()}),record);
   assert.equal(matchingProgress(record,{...q,correctOptionIds:['y']}),null);
 });
+test('generated case names number by position or per diagnosis, in list order',()=>{
+  const catalogue=[{id:'a',label:'Fibrom osos'},{id:'b',label:'Rinichi în potcoavă'}];
+  const cases=[
+    {id:'p1',title:'Veche',diagnosisIds:['a']},
+    {id:'p2',title:'Veche',diagnosisIds:[]},
+    {id:'p3',title:'Veche',diagnosisIds:['a']},
+    {id:'p4',title:'Veche',diagnosisIds:['b']},
+  ];
+  const pack={diagnoses:catalogue,cases};
+  assert.deepEqual(caseTitles(pack),['Cazul 01','Cazul 02','Cazul 03','Cazul 04']);
+  assert.deepEqual(caseTitles(pack,{prefix:'Caz'}),['Caz 01','Caz 02','Caz 03','Caz 04']);
+  assert.deepEqual(caseTitles(pack,{mode:'diagnosis'}),[
+    'Fibrom osos 01','Cazul 02','Fibrom osos 02','Rinichi în potcoavă 01',
+  ]);
+  assert.deepEqual(caseTitles({diagnoses:catalogue,cases:cases.slice(0,1)},{mode:'diagnosis',prefix:'  '}),['Fibrom osos 01']);
+  assert.equal(caseTitles(pack,{prefix:'   '})[0],'Cazul 01');
+  assert.equal(diagnosisRank(cases,cases[2]),2);
+  assert.equal(diagnosisRank(cases,cases[1]),0);
+  assert.equal(caseTitle({label:'x'.repeat(400)},7).length,200);
+});
+
+test('a case label pairs its generated name with the catalogue diagnosis',()=>{
+  const pack={diagnoses:[{id:'a',label:'Fibrom osos'}],cases:[{id:'p1',title:'Cazul 01',diagnosisIds:['a']},{id:'p2',title:'Cazul 02',diagnosisIds:[]}]};
+  assert.equal(caseLabel(pack,pack.cases[0]),'Cazul 01 · Fibrom osos');
+  assert.equal(caseLabel(pack,pack.cases[1]),'Cazul 02');
+});
+
 test('every authored question is eligible; a missing diagnosis stays study-only; mixed avoids duplicate diagnosis tasks',()=>{
   const pack={cases:[{id:'p1',chapterId:'respiratory',diagnosisIds:['endo'],sections:[]},{id:'p2',chapterId:'renal',diagnosisIds:[],sections:[]}]};
   const bank={items:[{...question('authored'),kind:'mcq',caseId:'p1'},{...question('projection'),kind:'mcq',caseId:'p1',sectionId:'projection'},{...question('second-diagnosis'),kind:'mcq',caseId:'p1'}]};

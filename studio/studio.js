@@ -1,21 +1,23 @@
 import {el,button,icon,badge,toast,modal} from './lib/dom.js';
-import {SECTION_LABELS,normalise,shuffled} from './lib/core.js';
-import {LIMITS,validatePack,validateQuestions,validateFiles,imageDimensions,requireThat} from './lib/schema.js';
+import {SECTION_LABELS,normalise,searchCatalogue,caseLabel,caseTitle,caseTitles,diagnosisRank} from './lib/core.js';
+import {LIMITS,validatePack,validateFiles,imageDimensions,requireThat,parseJSON,studyBackupPacks,coursePackId} from './lib/schema.js';
+import {packWithoutAnswerBanks} from './lib/pack-compat.js';
+import {defaultPackBaseUrl,defaultPackAction,fetchDefaultPackManifest,downloadDefaultPack,validateDefaultPackContents} from './lib/default-pack.js';
 import {archiveJob} from './lib/archive.js';
 import {imageViewer} from './lib/viewer.js';
 import {caseComparisonLayers,caseInterpretation} from './lib/case-interpretation.js';
 import {annotationWorkbench} from './annotation-workbench.js';
-import {studioLanding,studioWorkspaceHeader} from './landing.js';
-import {creditsButton} from './lib/credits.js';
+import {studioLanding,studioWorkspaceHeader,chooseBackupPack} from './landing.js';
 
-let db,drafts=[],draft=null,caseId=null,tab='case',saveTimer,saveGeneration=0,undoSnapshot=null;
-let showStudioMenu=true,pendingUpload=null,selectedChapters={},workbench=null,saveMessage='Salvat local';
+let db,drafts=[],draft=null,caseId=null,tab='case',saveTimer,saveGeneration=0,undoSnapshot=null,pendingChapterId=null;
+let showStudioMenu=true,pendingUpload=null,workbench=null,saveMessage='Salvat local';
 const caseViews=new Map();
 const navPreferenceKey='radioeasy-studio-nav-collapsed';
 let sidebarCollapsed=false;
 try{sidebarCollapsed=localStorage.getItem(navPreferenceKey)==='true';}catch{}
 const editorPreferences={};
-let registration=null,updateChecking=false,swReloading=false;
+let registration=null,updateChecking=false,courseChecking=false,swReloading=false,officialPack=null;
+const officialPackKey='officialPack';
 const uid=prefix=>prefix+'-'+crypto.randomUUID();
 const act=fn=>async event=>{try{await fn(event);}catch(error){toast(error.message || 'Operația nu a putut fi finalizată.',true);}};
 const currentCase=()=>draft?.pack.cases.find(item=>item.id===caseId);
@@ -25,39 +27,18 @@ function caseView(id=caseId){
 }
 const affectsV2=()=>{if(draft&&draft.pack.version===1)draft.pack.version=2;};
 const ensureV2=affectsV2;
-function ensureBankV2(){if(draft?.bank&&draft.bank.version===1)draft.bank.version=2;}
-function chapterBank(chapterId=draft?.pack.curriculum.chapters[0]?.id){
-  if(!draft)return null;const curriculum=draft.pack.curriculum;curriculum.chapterBanks=curriculum.chapterBanks || [];
-  let bank=curriculum.chapterBanks.find(row=>row.chapterId===chapterId);
-  if(!bank){bank={chapterId,sections:{}};curriculum.chapterBanks.push(bank);affectsV2();}
-  return bank;
-}
-function bankSection(chapterId,sectionId){const bank=chapterBank(chapterId);bank.sections[sectionId]=bank.sections[sectionId] || (sectionId==='findings'?{types:[]}:{options:[]});return bank.sections[sectionId];}
-function ensureStructured(item=currentCase()){
-  if(!item.structured)item.structured={status:'draft',choices:{examination:[],projection:[],differentials:[],investigations:[]},observations:[]};
-  item.structured.choices=item.structured.choices||{examination:[],projection:[],differentials:[],investigations:[]};
-  item.structured.observations=item.structured.observations||[];
-  affectsV2();return item.structured;
-}
-function bankOptionUsage(chapterId,sectionId,optionId){
-  return (draft?.pack.cases||[]).filter(item=>item.chapterId===chapterId && item.structured?.choices?.[sectionId]?.includes(optionId)).length;
-}
-function observationTypeUsage(chapterId,typeId){
-  return (draft?.pack.cases||[]).filter(item=>item.chapterId===chapterId && item.structured?.observations?.some(row=>row.typeId===typeId)).length;
-}
-function findChapterBank(chapterId){return draft?.pack.curriculum.chapterBanks?.find(row=>row.chapterId===chapterId) || null;}
-function bankChoiceRows(chapterId,sectionId){
-  return findChapterBank(chapterId)?.sections?.[sectionId]?.options || [];
-}
 const req=request=>new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
 function txDone(tx){return new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error || new Error('Salvarea a eșuat.'));tx.onerror=()=>{};});}
 function status(message){saveMessage=message;const node=document.getElementById('save-status');if(node)node.textContent=message;}
 function updateCheckLabel(){return updateChecking?'Verific actualizările…':'Verifică actualizări';}
 function refreshUpdateControls(){
   for(const node of document.querySelectorAll('.update-check')){
-    node.disabled=updateChecking;
+    node.disabled=updateChecking||courseChecking;
     const label=node.querySelector('span');
     if(label)label.textContent=updateCheckLabel();
+  }
+  for(const node of document.querySelectorAll('.studio-course-action')){
+    node.disabled=updateChecking||courseChecking;
   }
 }
 async function activeBuildId(){
@@ -136,52 +117,117 @@ async function activateUpdate(){
   }else toast('Actualizarea nu s-a activat. Reconectează-te la internet și încearcă din nou.',true);
   return false;
 }
+async function checkAppUpdate(){
+  if(!registration)return 'unavailable';
+  const [latest,current]=await Promise.all([latestRelease(),activeBuildId()]);
+  if(registration.waiting)return 'waiting';
+  await registration.update();
+  if(registration.waiting || registration.installing){
+    if(await waitForInstalledWorker(registration,15000)==='waiting')return 'waiting';
+  }
+  if(latest?.buildId && current && latest.buildId!==current){
+    const worker=await registerBuild(latest.buildId);
+    if(worker && await waitForInstalledWorker(worker,10000)==='waiting')return 'waiting';
+    return 'reload';
+  }
+  return 'current';
+}
+
+async function storedOfficialPack(){
+  return await req(db.transaction('meta').objectStore('meta').get(officialPackKey)) ?? null;
+}
+
+async function checkCoursePack(){
+  const base=defaultPackBaseUrl(location.href);
+  const [manifest,installed]=await Promise.all([fetchDefaultPackManifest(base),storedOfficialPack()]);
+  officialPack=installed;
+  if(!manifest)return 'Pachetul de curs nu este disponibil pentru descărcare.';
+  if(!defaultPackAction(manifest,officialPack))return 'Pachetul de curs este la zi.';
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),120000);
+  let file;
+  try{file=await downloadDefaultPack(base,manifest,controller.signal);}
+  finally{clearTimeout(timer);}
+  const {files}=await archiveJob('read',{file});
+  const prepared=await validateFiles(files);
+  validateDefaultPackContents(prepared.pack,manifest);
+
+  const tx=db.transaction('meta','readwrite'),done=txDone(tx),meta=tx.objectStore('meta');
+  const current=await req(meta.get(officialPackKey));
+  const action=defaultPackAction(manifest,current);
+  const next=action?{pack:prepared.pack,files:prepared.blobs,hostedSha256:manifest.sha256}:current;
+  if(action)meta.put(next,officialPackKey);
+  await done;
+  officialPack=next;
+  if(!action)return 'Pachetul de curs este la zi.';
+  return action==='update'?`Pachetul de curs a fost actualizat la versiunea ${manifest.revision}.`:
+    `Pachetul de curs, versiunea ${manifest.revision}, a fost descărcat.`;
+}
+
+async function downloadCoursePack(){
+  if(updateChecking||courseChecking)return;
+  courseChecking=true;refreshUpdateControls();
+  try{toast(await checkCoursePack());}
+  finally{courseChecking=false;if(showStudioMenu)render();}
+}
+
 async function checkForUpdates(){
-  if(updateChecking)return;
-  if(!registration){toast('Actualizarea automată nu este disponibilă în acest browser. Reîncarcă pagina.',true);return;}
+  if(updateChecking||courseChecking)return;
   updateChecking=true;refreshUpdateControls();
+  const [app,course]=await Promise.allSettled([checkAppUpdate(),checkCoursePack()]);
+  const courseMessage=course.status==='fulfilled'?course.value:
+    `Pachetul de curs nu a putut fi verificat. ${course.reason?.message || ''}`.trim();
+  const appStatus=app.status==='fulfilled'?app.value:'failed';
+  if(showStudioMenu)render();
   try{
-    const [latest,current]=await Promise.all([latestRelease(),activeBuildId()]);
-    let status=registration.waiting?'waiting':'none';
-    if(status!=='waiting'){
-      await registration.update();
-      status=await waitForInstalledWorker(registration,15000);
+    if(appStatus==='waiting'){
+      toast(`Se aplică versiunea nouă a aplicației. ${courseMessage}`,course.status==='rejected');
+      await activateUpdate();return;
     }
-    if(status!=='waiting' && latest?.buildId && current && latest.buildId!==current){
-      const worker=await registerBuild(latest.buildId);
-      if(worker)status=await waitForInstalledWorker(worker,10000);
-    }
-    updateChecking=false;refreshUpdateControls();
-    if(status==='waiting'){toast('Se aplică versiunea nouă…');await activateUpdate();return;}
-    if(latest?.buildId && current && latest.buildId!==current){
-      toast('Există o versiune nouă, dar workerul nu s-a activat. Reîncarc forțat.',true);
+    if(appStatus==='reload'){
+      toast(`Versiunea nouă a aplicației necesită reîncărcarea paginii. ${courseMessage}`,course.status==='rejected');
       if(navigator.onLine)await forceRefresh();
-      else toast('Reconectează-te la internet și încearcă din nou.',true);
       return;
     }
-    toast('Ai deja cea mai recentă versiune.');
-  }catch{
-    updateChecking=false;refreshUpdateControls();
-    toast('Nu am putut verifica actualizările. Verifică conexiunea și încearcă din nou.',true);
-  }
+    const appMessage={current:'Aplicația este la zi.',unavailable:'Actualizarea aplicației nu este disponibilă în acest browser.',
+      failed:'Actualizările aplicației nu au putut fi verificate.'}[appStatus];
+    toast(`${appMessage} ${courseMessage}`,appStatus!=='current'||course.status==='rejected');
+  }finally{updateChecking=false;refreshUpdateControls();}
 }
 function changed(){saveGeneration++;status('Se salvează…');clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveNow().catch(error=>{status('Nesalvat');toast(error.message,true);}),450);}
 function remember(){
   if(!draft)return;
-  undoSnapshot={pack:structuredClone(draft.pack),bank:structuredClone(draft.bank),files:new Map(draft.files)};
+  undoSnapshot={pack:structuredClone(draft.pack),files:new Map(draft.files)};
   const undo=document.getElementById('studio-undo');if(undo)undo.disabled=false;
 }
 function changeCase(fn){remember();fn(currentCase());changed();}
 async function saveNow(){
-  if(!draft)return;clearTimeout(saveTimer);const generation=saveGeneration,{pack,bank,files}=draft;
+  if(!draft)return;clearTimeout(saveTimer);const generation=saveGeneration,{id,source,pack,files}=draft;
   const tx=db.transaction(['drafts','meta'],'readwrite'),done=txDone(tx);
-  const entry={id:pack.id,title:pack.title};
-  tx.objectStore('drafts').put({id:pack.id,pack,bank,files:[...files].map(([path,blob])=>({path,blob})),updatedAt:Date.now()});
-  tx.objectStore('meta').put(pack.id,'activeId');await done;
+  const record={id,source,pack,files:[...files].map(([path,blob])=>({path,blob})),updatedAt:Date.now()};
+  const entry=draftSummary(record);
+  tx.objectStore('drafts').put(record);
+  tx.objectStore('meta').put(id,'activeId');await done;
   drafts=drafts.filter(row=>row.id!==entry.id);drafts.push(entry);if(generation===saveGeneration)status('Salvat local');
 }
-function field(label,value,onChange,{textarea=false,type='text',help=''}={}){
-  const input=el(textarea?'textarea':'input',{...(textarea?{}:{type}),value,oninput:event=>onChange(event.target.value)});
+
+function draftSummary({id,source,pack}){
+  return {id,source,title:pack.title,revision:pack.revision};
+}
+let pendingFocus=null;
+const focusField=id=>{pendingFocus=id;};
+function applyPendingFocus(){
+  if(pendingFocus){
+    const node=document.querySelector(`[data-field-id="${pendingFocus}"]`);
+    pendingFocus=null;
+    if(node){node.focus();node.select();}
+  }
+}
+function syncChapterLabel(id,label){
+  for(const node of document.querySelectorAll(`[data-chapter-label="${id}"]`))node.textContent=label||'Capitol fără nume';
+}
+function field(label,value,onChange,{textarea=false,type='text',help='',controlId=null}={}){
+  const input=el(textarea?'textarea':'input',{...(textarea?{}:{type}),value,'data-field-id':controlId,oninput:event=>onChange(event.target.value)});
   return el('label',{class:'studio-field'},el('span',{},label),input,help?el('small',{class:'field-help'},help):null);
 }
 function selectField(label,rows,value,onChange){return el('label',{class:'studio-field'},el('span',{},label),el('select',{value,onchange:event=>onChange(event.target.value)},...rows.map(row=>el('option',{value:row.id,selected:row.id===value},row.label))));}
@@ -191,26 +237,41 @@ async function newPack(){
   const id=uid('local'),chapters=[{id:'respiratory',label:'Respirator'},{id:'digestive',label:'Digestiv'},{id:'renal',label:'Renal'},{id:'bone',label:'Osos'}];
   const pack={format:'radiology-study-pack',version:1,id,revision:'1.0.0',title:'Pachet nou',description:'',language:'ro',source:{document:'',note:''},
     curriculum:{id:uid('curriculum'),title:'Radiologie',edition:'',chapters,scopes:[{id:'all',label:'Toată materia',chapterIds:chapters.map(c=>c.id)}]},diagnoses:[],cases:[]};
-  openWorkspace({pack,bank:{format:'radiology-question-bank',version:1,packId:id,revision:pack.revision,items:[]},files:new Map()});
+  openWorkspace({id,pack,files:new Map()});
   await saveNow();render();
 }
 async function openDraft(id){
   if(draft)await saveNow();
   const record=await req(db.transaction('drafts').objectStore('drafts').get(id));
   requireThat(record,'Pachetul nu mai este disponibil.');
-  openWorkspace({pack:record.pack,bank:record.bank,files:new Map(record.files.map(f=>[f.path,f.blob]))});
+  openWorkspace(projectFromRecord(record));
   await saveNow();render();
 }
+function projectFromRecord(record){
+  return {id:record.id,source:record.source,pack:packWithoutAnswerBanks(record.pack),
+    files:new Map(record.files.map(({path,blob})=>[path,blob]))};
+}
+
+async function copyCoursePack(){
+  requireThat(officialPack,'Descarcă mai întâi pachetul de curs oficial.');
+  if(draft)await saveNow();
+  const {pack,files}=officialPack;
+  openWorkspace(projectFromRecord({id:`~course-copy:${crypto.randomUUID()}`,source:'course-copy',pack:structuredClone(pack),files}));
+  await saveNow();render();
+  toast('Copia editabilă a pachetului de curs a fost creată.');
+}
 function openWorkspace(next){
-  draft=next;caseId=draft.pack.cases[0]?.id||null;tab='case';showStudioMenu=false;
-  undoSnapshot=null;caseViews.clear();selectedChapters={};
+  draft=next;caseId=null;tab='case';showStudioMenu=false;pendingChapterId=null;
+  undoSnapshot=null;caseViews.clear();scrollMemory.clear();
+  editorPreferences.collapsedDiagnosisChapters=new Set();
+  loadCaseNaming();
 }
 
 function undoEdit(){
   if(!undoSnapshot||!canLeaveCase())return;
   const previous=undoSnapshot;undoSnapshot=null;
-  draft={...previous};
-  if(!currentCase())caseId=draft.pack.cases[0]?.id||null;
+  draft={...draft,...previous};
+  if(caseId&&!currentCase())caseId=null;
   changed();render();
 }
 
@@ -220,21 +281,57 @@ function canLeaveCase(){
   return false;
 }
 
-const openCaseFile=()=>{if(canLeaveCase())document.getElementById('add-image').click();};
+const openCaseFile=()=>{
+  if(!canLeaveCase())return;
+  pendingChapterId=null;
+  const chapters=draft?.pack.curriculum.chapters || [],dialog=modal('Alege capitolul',
+    el('div',{class:'studio-chapter-choice'},el('p',{class:'modal-body'},chapters.length?'Radiografia va fi adăugată în capitolul pe care îl alegi.':'Pachetul nu are niciun capitol, iar un caz are nevoie de unul. Adaugă mai întâi un capitol în fila „Programă”.'),
+      chapters.length?el('div',{class:'studio-chapter-picker'},...chapters.map(chapter=>button([icon('book',15),el('span',{class:'studio-chapter-label'},chapter.label)],
+        ()=>{dialog.close();pendingChapterId=chapter.id;document.getElementById('add-image').click();},'button secondary studio-chapter-option'))):null),
+    [button('Renunță',()=>dialog.close(),'button ghost')]);
+};
+
+const scrollMemory=new Map();
+
+function captureScroll(root){
+  for(const node of root.querySelectorAll('[data-scroll-key]'))scrollMemory.set(node.dataset.scrollKey,{top:node.scrollTop,left:node.scrollLeft});
+}
+
+function restoreScroll(root){
+  for(const node of root.querySelectorAll('[data-scroll-key]')){
+    const saved=scrollMemory.get(node.dataset.scrollKey);
+    if(saved){node.scrollTop=saved.top;node.scrollLeft=saved.left;}
+  }
+}
+
+function renderCaseList(){
+  const current=document.getElementById('studio-case-list');
+  if(!current)return;
+  captureScroll(document);
+  current.replaceWith(groupedCaseList());
+  restoreScroll(document);
+}
+
+function renderSidebarNav(){
+  const current=document.querySelector('.studio-sidebar-nav');
+  if(!current)return;
+  captureScroll(document);
+  current.replaceWith(sidebarNav());
+  restoreScroll(document);
+}
 
 function render(){
   const root=document.getElementById('studio');
-  const previousList=root.querySelector('.studio-case-list');
-  if(previousList)editorPreferences.caseListScroll={top:previousList.scrollTop,left:previousList.scrollLeft};
-  const caseListScroll=editorPreferences.caseListScroll || {top:0,left:0};
+  captureScroll(root);
   workbench?.destroy();workbench=null;
   if(showStudioMenu||!draft){
-    root.replaceChildren(studioLanding({drafts,activeId:draft?.pack.id,onNew:act(newPack),
-      onOpenZip:()=>document.getElementById('open-pack').click(),onOpenDraft:act(openDraft),
+    root.replaceChildren(studioLanding({drafts,activeId:draft?.id,onNew:act(newPack),
+      officialPack:officialPack?.pack,onDownloadCourse:act(downloadCoursePack),onCopyCourse:act(copyCoursePack),courseChecking,
+      onOpenZip:()=>document.getElementById('open-pack').click(),onOpenDraft:act(openDraft),onDeleteDraft:act(deleteDraft),
       onExport:act(exportDraft),onUpdate:act(checkForUpdates),updateChecking,updateLabel:updateCheckLabel()}));
     return;
   }
-  const workspaceHeader=studioWorkspaceHeader({title:draft.pack.title,status:saveMessage,onMenu:act(async()=>{
+  const workspaceHeader=studioWorkspaceHeader({title:draft.pack.title,source:draft.source,status:saveMessage,onMenu:act(async()=>{
     if(!canLeaveCase())return;
     await saveNow();showStudioMenu=true;render();
   })});
@@ -245,32 +342,33 @@ function render(){
     syncSidebarToggle(sidebarToggle);
   },'icon-button studio-sidebar-toggle',{'aria-controls':'studio-sidebar'});
   syncSidebarToggle(sidebarToggle);
-  const side=el('aside',{class:'studio-sidebar',id:'studio-sidebar'},
+  const side=el('aside',{class:'studio-sidebar',id:'studio-sidebar','data-scroll-key':'sidebar'},
     el('div',{class:'studio-sidebar-head'},workspaceHeader,sidebarToggle),sidebarNav());
-  const work=el('main',{class:'studio-workspace'});
+  const work=el('main',{class:'studio-workspace','data-scroll-key':`workspace:${tab}`});
   if(tab!=='case')work.append(el('div',{class:'studio-section-tools'},undoControl()));
-  if(tab==='case')renderCaseEditor(work);else if(tab==='banks')renderBanks(work);else if(tab==='catalogue')renderCatalogue(work);else if(tab==='curriculum')renderCurriculum(work);else renderQuestions(work);
+  if(tab==='case')renderCaseEditor(work);
+  else if(tab==='catalogue')renderCatalogue(work);
+  else renderCurriculum(work);
   root.replaceChildren(el('div',{class:`studio-layout studio-layout-compact${sidebarCollapsed?' studio-nav-collapsed':''}`},side,work));
-  const caseList=document.getElementById('studio-case-list');
-  if(caseList){caseList.scrollTop=caseListScroll.top;caseList.scrollLeft=caseListScroll.left;}
+  restoreScroll(root);
   workbench?.restoreScroll();
+  applyPendingFocus();
 }
 
 function sidebarNav(){
-  editorPreferences.caseListOpen ??= true;
+  editorPreferences.caseListOpen ??= false;
   const caseListOpen=editorPreferences.caseListOpen;
   const caseToggle=button([icon('book',16),el('span',{class:'studio-section-label'},'Cazuri & repere'),
     el('span',{class:'studio-section-arrow'},icon(caseListOpen?'chevron-down':'chevron-up',15))],
   ()=>{
     if(tab!=='case'){tab='case';editorPreferences.caseListOpen=true;render();return;}
-    editorPreferences.caseListOpen=!caseListOpen;render();
+    editorPreferences.caseListOpen=!caseListOpen;renderSidebarNav();
   },`studio-section-button${tab==='case'?' active':''}`,{'aria-expanded':String(caseListOpen),'aria-controls':caseListOpen?'studio-case-list':null});
-  const sections=[['banks','Bănci de răspunsuri','grid'],['catalogue','Diagnostice','search'],['curriculum','Programă','exam'],['questions','Grile','check']];
+  const sections=[['catalogue','Diagnostice','search'],['curriculum','Programă','exam']];
   return el('nav',{class:'studio-sidebar-nav','aria-label':'Secțiuni Studio'},
     el('section',{class:'studio-case-section'},caseToggle,caseListOpen?caseSectionBody():null),
     ...sections.map(([id,label,name])=>button([icon(name,16),el('span',{class:'studio-section-label'},label)],
-      ()=>{if(tab!==id&&canLeaveCase()){tab=id;render();}},`studio-section-button${tab===id?' active':''}`,{'aria-current':tab===id?'page':null})),
-    creditsButton('studio-section-button'));
+      ()=>{if(tab!==id&&canLeaveCase()){tab=id;render();}},`studio-section-button${tab===id?' active':''}`,{'aria-current':tab===id?'page':null})));
 }
 
 function caseSectionBody(){
@@ -281,21 +379,21 @@ function caseSectionBody(){
 
 function groupedCaseList(){
   const cases=draft.pack.cases,chapters=draft.pack.curriculum.chapters;
-  const collapsed=editorPreferences.chapters ??= {};
+  const expanded=editorPreferences.chapters ??= {};
   const groups=chapters.map(chapter=>({id:chapter.id,label:chapter.label,cases:cases.filter(item=>item.chapterId===chapter.id)}));
   const orphaned=cases.filter(item=>!chapters.some(chapter=>chapter.id===item.chapterId));
   if(orphaned.length)groups.push({id:'',label:'Fără capitol',cases:orphaned});
   const accents=['var(--teal)','var(--orange)','var(--info-ink)','var(--red)'];
-  const list=el('div',{class:'studio-case-list',id:'studio-case-list'});
+  const list=el('div',{class:'studio-case-list',id:'studio-case-list','data-scroll-key':'case-list'});
   groups.forEach((group,index)=>{
     if(!group.cases.length)return;
-    const open=!collapsed[group.id],bodyId=`studio-case-group-${group.id || 'orphaned'}`;
-    const head=button([icon(open?'chevron-down':'chevron-up',14),el('span',{class:'studio-case-group-label'},group.label),
+    const open=Boolean(expanded[group.id]),bodyId=`studio-case-group-${group.id || 'orphaned'}`;
+    const head=button([icon(open?'chevron-down':'chevron-up',14),el('span',{class:'studio-case-group-label','data-chapter-label':group.id||null},group.label),
       el('span',{class:'studio-case-count'},String(group.cases.length))],
-    ()=>{collapsed[group.id]=open;render();},'studio-case-group-head',
+    ()=>{expanded[group.id]=!open;renderCaseList();},'studio-case-group-head',
     {'aria-expanded':String(open),'aria-controls':bodyId,title:`${group.label} · ${group.cases.length} cazuri`});
     head.style.setProperty('--chapter-accent',accents[index%accents.length]);
-    list.append(el('section',{class:'studio-case-group'},head,open?el('div',{class:'studio-case-group-body',id:bodyId},...group.cases.map(caseButton)):null));
+    list.append(el('section',{class:'studio-case-group'},head,open?el('div',{class:'studio-case-group-body',id:bodyId,'data-scroll-key':`chapter:${group.id || 'orphaned'}`},...group.cases.map(caseButton)):null));
   });
   if(!cases.length)list.append(el('p',{class:'studio-case-empty'},'Niciun caz adăugat. Adaugă o radiografie pentru a începe.'));
   return list;
@@ -322,23 +420,213 @@ function undoControl(){
 function renderCaseEditor(work){
   const item=currentCase();
   if(!item){
-    work.append(el('div',{class:'studio-empty'},el('h1',{},'Începe cu o radiografie.'),el('p',{},'Alege o imagine PNG sau JPEG.'),button('Alege imaginea',()=>document.getElementById('add-image').click())),undoControl());
+    work.append(el('div',{class:'studio-empty studio-empty-select'},
+      el('aside',{class:'setup-aside'},el('div',{class:'round-icon'},icon('image',25)),
+        el('h2',{},'Alege un caz pentru a-l edita'),
+        el('p',{},'Selectează un caz din lista „Cazuri & repere” din stânga pentru a-i edita imaginile, reperele și explicațiile.'),
+        el('p',{class:'field-help'},'Poți adăuga o radiografie nouă cu „Adaugă radiografie”; alegi capitolul înainte de a selecta imaginea.')),
+      draft.pack.cases.length?null:button([icon('plus',14),'Adaugă radiografie'],openCaseFile,'button secondary')),undoControl());
     return;
   }
   const state=caseView();
   workbench=annotationWorkbench({item,pack:draft.pack,files:draft.files,state,preferences:editorPreferences,remember,changed,ensureV2,uid,
     onUpload:role=>{pendingUpload={role,caseId,project:draft};document.getElementById('add-case-image').click();},
     onPreview:(imageId,comparisonId)=>showCasePreview(item,imageId||state.imageId,comparisonId),
+    onDelete:act(()=>deleteCase(item)),
+    onDeleteImage:act(id=>deleteImage(id)),
     undoControl:undoControl(),
     renderNotes:controls=>renderCaseNotes(item,controls),
+    onNamingChange:saveCaseNaming,
+    onRenameCases:act(renameAllCases),
   });
   work.classList.add('studio-case-workspace');
   work.append(workbench.node);
 }
 
+const skipDeleteKeys={
+  case:'radioeasy-studio-skip-delete',
+  chapter:'radioeasy-studio-skip-chapter-delete',
+  scope:'radioeasy-studio-skip-scope-delete',
+  diagnosis:'radioeasy-studio-skip-diagnosis-delete',
+  image:'radioeasy-studio-skip-image-delete',
+  draft:'radioeasy-studio-skip-draft-delete',
+  rename:'radioeasy-studio-skip-rename',
+};
+
+const namingPreferenceKey='radioeasy-studio-case-naming';
+function caseNaming(){
+  editorPreferences.naming ??= {mode:'prefix',prefix:'Cazul'};
+  return editorPreferences.naming;
+}
+function saveCaseNaming(){
+  try{localStorage.setItem(namingPreferenceKey,JSON.stringify(caseNaming()));}catch{}
+}
+function loadCaseNaming(){
+  try{
+    const saved=JSON.parse(localStorage.getItem(namingPreferenceKey) || 'null');
+    if(saved && typeof saved==='object'){
+      editorPreferences.naming={mode:saved.mode==='diagnosis'?'diagnosis':'prefix',
+        prefix:typeof saved.prefix==='string' && saved.prefix.trim()?saved.prefix:'Cazul'};
+    }
+  }catch{}
+}
+function nextCaseTitle(){
+  const naming=caseNaming(),placeholder={id:'pending',chapterId:'',diagnosisIds:[],sections:[],annotations:[],images:[]};
+  return caseTitles({cases:[...draft.pack.cases,placeholder],diagnoses:draft.pack.diagnoses},
+    {mode:naming.mode,prefix:naming.prefix}).at(-1);
+}
+// A generated prefix name is a placeholder the user never edited: replacing it when the
+// diagnosis arrives loses nothing, because diagnosis mode cannot name a case before then.
+// Both the current prefix and the default one count, so a prefix edit does not freeze it.
+function placeholderTitle(item){
+  const index=draft.pack.cases.indexOf(item);
+  if(index<0)return false;
+  const number=String(index+1).padStart(2,'0'),prefixes=new Set([caseNaming().prefix.trim() || 'Cazul','Cazul']);
+  return [...prefixes].some(prefix=>item.title===`${prefix} ${number}`);
+}
+function renameCaseByDiagnosis(item){
+  const diagnosis=draft.pack.diagnoses.find(row=>row.id===item.diagnosisIds[0]);
+  if(!diagnosis || !placeholderTitle(item))return;
+  item.title=caseTitle(diagnosis,diagnosisRank(draft.pack.cases,item));
+}
+
+async function renameAllCases(){
+  if(!draft||!draft.pack.cases.length){toast('Nu există cazuri de redenumit.');return;}
+  const naming=caseNaming(),count=draft.pack.cases.length;
+  if(!await confirmDestructive({key:skipDeleteKeys.rename,iconName:'refresh',title:'Redenumește toate cazurile',label:'Redenumește cazurile',
+    message:`Toate cele ${count} ${count===1?'caz primește':'cazuri primesc'} un nume generat, iar numele scrise de tine se pierd. `+
+      (naming.mode==='diagnosis'?'Numărul urmează diagnosticul pozitiv; cazurile fără diagnostic primesc prefixul ales.':'Numerele urmează ordinea cazurilor din listă.')}))return;
+  remember();
+  const titles=caseTitles(draft.pack,{mode:naming.mode,prefix:naming.prefix});
+  draft.pack.cases.forEach((item,index)=>{item.title=titles[index];});
+  changed();await saveNow();render();
+  toast('Numele cazurilor au fost regenerate.');
+}
+
+function confirmDestructive({key,title,message,label,iconName='trash'}){
+  return new Promise(resolve=>{
+    let skip=false;try{skip=localStorage.getItem(key)==='off';}catch{}
+    if(skip){resolve(true);return;}
+    let answer=false;
+    const box=el('input',{type:'checkbox'});
+    const dialog=modal(title,
+      el('div',{class:'studio-confirm'},el('p',{},message),
+        el('label',{class:'studio-confirm-skip'},box,el('span',{},'Nu mai afișa acest mesaj'))),
+      [button('Renunță',()=>dialog.close(),'button ghost'),
+        button([icon(iconName,15),label],()=>{answer=true;try{localStorage.setItem(key,box.checked?'off':'on');}catch{}dialog.close();},`button ${iconName==='trash'?'danger':'secondary'}`)]);
+    dialog.addEventListener('close',()=>resolve(answer),{once:true});
+  });
+}
+
+function removeCases(ids){
+  const set=new Set(ids),removed=draft.pack.cases.filter(row=>set.has(row.id));
+  draft.pack.cases=draft.pack.cases.filter(row=>!set.has(row.id));
+  for(const row of draft.pack.cases){
+    if(row.comparisons)row.comparisons=row.comparisons.filter(comparison=>!set.has(comparison.caseId));
+    const differentials=row.sections.find(section=>section.id==='differentials');
+    for(const entry of differentials?.items||[])if(set.has(entry.targetCaseId))delete entry.targetCaseId;
+  }
+  const used=new Set(draft.pack.cases.flatMap(row=>row.images.map(image=>image.path)));
+  for(const item of removed)for(const image of item.images)if(!used.has(image.path))draft.files.delete(image.path);
+  for(const id of ids)caseViews.delete(id);
+}
+
+async function deleteCase(item){
+  if(!draft||!item)return;
+  const index=draft.pack.cases.findIndex(row=>row.id===item.id);
+  if(index<0)return;
+  if(!await confirmDestructive({key:skipDeleteKeys.case,title:'Șterge cazul',label:'Șterge cazul',
+    message:`Ștergi definitiv „${item.title}”? Se elimină imaginile, reperele și notițele acestui caz.`}))return;
+  remember();
+  removeCases([item.id]);
+  caseId=(draft.pack.cases[index] || draft.pack.cases[index-1])?.id || null;
+  tab='case';
+  changed();await saveNow();render();
+  toast('Cazul a fost șters.');
+}
+
+async function deleteChapter(chapter){
+  if(!draft)return;
+  const chapters=draft.pack.curriculum.chapters;
+  if(chapters.length<=1){toast('Păstrează cel puțin un capitol: fiecare caz are nevoie de unul.',true);return;}
+  const ids=draft.pack.cases.filter(item=>item.chapterId===chapter.id).map(item=>item.id);
+  if(ids.length && !await confirmDestructive({key:skipDeleteKeys.chapter,title:'Șterge capitolul',label:'Șterge capitolul',
+    message:`Capitolul „${chapter.label || 'fără nume'}” are ${ids.length} ${ids.length===1?'caz':'cazuri'}. Ștergerea capitolului șterge și ${ids.length===1?'acest caz':'aceste cazuri'}, împreună cu reperele și notițele lor.`}))return;
+  remember();
+  removeCases(ids);
+  draft.pack.curriculum.chapters=chapters.filter(row=>row.id!==chapter.id);
+  for(const scope of draft.pack.curriculum.scopes||[])scope.chapterIds=scope.chapterIds.filter(id=>id!==chapter.id);
+  draft.pack.curriculum.scopes=(draft.pack.curriculum.scopes||[]).filter(scope=>scope.chapterIds.length);
+  if(!draft.pack.curriculum.scopes.length)draft.pack.curriculum.scopes=[{id:uid('scope'),label:'Toată materia',chapterIds:draft.pack.curriculum.chapters.map(row=>row.id)}];
+  for(const diagnosis of draft.pack.diagnoses)diagnosis.chapterIds=diagnosis.chapterIds.filter(id=>id!==chapter.id);
+  draft.pack.diagnoses=draft.pack.diagnoses.filter(diagnosis=>diagnosis.chapterIds.length);
+  if(caseId&&!currentCase())caseId=null;
+  changed();await saveNow();render();
+  toast('Capitolul a fost șters.');
+}
+
+async function deleteScope(scope){
+  if(!draft)return;
+  const scopes=draft.pack.curriculum.scopes;
+  if(scopes.length<=1){toast('Păstrează cel puțin un domeniu de examen.',true);return;}
+  if(!await confirmDestructive({key:skipDeleteKeys.scope,title:'Șterge domeniul',label:'Șterge domeniul',
+    message:`Ștergi domeniul „${scope.label || 'fără nume'}”? Capitolele și cazurile rămân neschimbate.`}))return;
+  remember();
+  draft.pack.curriculum.scopes=scopes.filter(row=>row.id!==scope.id);
+  changed();await saveNow();render();
+  toast('Domeniul a fost șters.');
+}
+
+async function deleteDiagnosis(diagnosis){
+  if(!draft)return;
+  const used=draft.pack.cases.filter(item=>item.diagnosisIds.includes(diagnosis.id)).length;
+  if(used && !await confirmDestructive({key:skipDeleteKeys.diagnosis,title:'Șterge diagnosticul',label:'Șterge diagnosticul',
+    message:`Diagnosticul „${diagnosis.label}” este folosit de ${used} ${used===1?'caz':'cazuri'}. Se elimină și din ${used===1?'acel caz':'acele cazuri'}.`}))return;
+  remember();
+  draft.pack.diagnoses=draft.pack.diagnoses.filter(row=>row.id!==diagnosis.id);
+  for(const item of draft.pack.cases)item.diagnosisIds=item.diagnosisIds.filter(id=>id!==diagnosis.id);
+  changed();await saveNow();render();
+  toast('Diagnosticul a fost șters.');
+}
+
+async function deleteImage(imageId){
+  const item=currentCase();
+  if(!item||!imageId)return;
+  const image=item.images.find(row=>row.id===imageId);
+  if(!image)return;
+  if(item.images.length<=1){toast('Cazul are nevoie de cel puțin o imagine.',true);return;}
+  if(!await confirmDestructive({key:skipDeleteKeys.image,title:'Șterge imaginea',label:'Șterge imaginea',
+    message:'Ștergi imaginea selectată? Reperele desenate pe ea se șterg.'}))return;
+  remember();
+  item.images=item.images.filter(row=>row.id!==imageId);
+  item.annotations=(item.annotations||[]).filter(row=>row.imageId!==imageId);
+  for(const row of draft.pack.cases)if(row.comparisons)row.comparisons=row.comparisons.filter(comparison=>!(comparison.caseId===item.id&&comparison.imageId===imageId));
+  const used=new Set(draft.pack.cases.flatMap(row=>row.images.map(candidate=>candidate.path)));
+  if(!used.has(image.path))draft.files.delete(image.path);
+  if(item.images.some(row=>row.role!==undefined) && !item.images.some(row=>row.role==='primary'))item.images[0].role='primary';
+  const state=caseView();
+  state.imageId=item.images[0].id;state.comparisonId=null;
+  changed();await saveNow();render();
+  toast('Imaginea a fost ștearsă.');
+}
+
+async function deleteDraft(entry){
+  if(!entry)return;
+  if(!await confirmDestructive({key:skipDeleteKeys.draft,title:'Șterge pachetul',label:'Șterge pachetul',
+    message:`Ștergi pachetul „${entry.title || 'fără titlu'}”? Se elimină schița locală, cu cazurile, imaginile și notițele ei. Exportă-l mai întâi dacă vrei să îl păstrezi.`}))return;
+  const isActive=draft?.id===entry.id;
+  if(isActive){clearTimeout(saveTimer);draft=null;caseId=null;showStudioMenu=true;scrollMemory.clear();}
+  const tx=db.transaction('drafts','readwrite');tx.objectStore('drafts').delete(entry.id);await txDone(tx);
+  drafts=drafts.filter(row=>row.id!==entry.id);
+  if(isActive){const meta=db.transaction('meta','readwrite');meta.objectStore('meta').delete('activeId');await txDone(meta);}
+  document.getElementById('modal').close();
+  render();toast('Pachetul a fost șters.');
+}
+
 function showCasePreview(item,initialImageId,initialComparisonId){
   const files=draft.files;
-  const notes=caseInterpretation(item,itemId=>viewer.selectItem(itemId));
+  const notes=caseInterpretation(item,itemId=>viewer.selectItem(itemId),
+    {pack:draft.pack,onOpenCase:target=>showCasePreview(target)});
   const viewer=imageViewer(null,item,{initialImageId,initialComparisonId,loadAsset:path=>files.get(path),comparisons:caseComparisonLayers(draft.pack,item),
     onSelect:itemId=>notes.select(itemId,true),
   });
@@ -349,173 +637,332 @@ function showCasePreview(item,initialImageId,initialComparisonId){
   dialog.addEventListener('close',()=>{viewer.destroy();dialog.classList.remove('studio-preview-dialog');},{once:true});
 }
 
-function renderCaseNotes(item,{observationControls,removeObservation}){
+function diagnosisGroups(pack,query=''){
+  const {diagnoses,curriculum:{chapters}}=pack;
+  const chapterIds=new Set(chapters.map(chapter=>chapter.id));
+  const ungrouped=new Map();
+  const entries=diagnoses.map(diagnosis=>{
+    if(diagnosis.chapterIds?.some(id=>chapterIds.has(id)))return diagnosis;
+    ungrouped.set(diagnosis.id,diagnosis);
+    return {...diagnosis,chapterIds:['']};
+  });
+  if(!ungrouped.size)return searchCatalogue(diagnoses,chapters,query);
+  const groups=searchCatalogue(entries,[...chapters,{id:'',label:'Fără capitol'}],query);
+  const fallback=groups.find(group=>group.id==='');
+  if(fallback)fallback.items=fallback.items.map(diagnosis=>ungrouped.get(diagnosis.id));
+  return groups;
+}
+
+function diagnosisChapter(chapter,content,{open=true,onToggle}={}){
+  return el('details',{class:'diagnosis-chapter',open,ontoggle:onToggle},
+    el('summary',{},chapter.label || 'Capitol fără nume'),content);
+}
+
+function positiveDiagnosisField(item){
+  const selectedId=item.diagnosisIds[0];
+  const diagnosis=draft.pack.diagnoses.find(row=>row.id===selectedId);
+  const choose=button([icon('search',16),
+    el('span',{id:'positive-diagnosis-value'},diagnosis?.label || 'Alege un diagnostic'),icon('chevron-down',14)],
+    ()=>openPositiveDiagnosisPicker(item),
+    'button secondary diagnosis-picker-trigger',{'aria-haspopup':'dialog','aria-labelledby':'positive-diagnosis-label positive-diagnosis-value'});
+  return el('div',{class:'studio-field'},el('span',{id:'positive-diagnosis-label'},'Diagnosticul pozitiv'),choose);
+}
+
+function openPositiveDiagnosisPicker(item){
+  const selectedId=item.diagnosisIds[0];
+  const results=el('div',{class:'diagnosis-picker-results',id:'positive-diagnosis-results'});
+  const search=el('input',{type:'search',autofocus:true,'aria-controls':results.id,oninput:refreshResults});
+  function refreshResults(){
+    const groups=diagnosisGroups(draft.pack,search.value);
+    results.replaceChildren(...groups.map(group=>diagnosisChapter(group,
+      el('div',{class:'diagnosis-chapter-content'},...group.items.map(diagnosis=>{
+        const selected=diagnosis.id===selectedId;
+        return button([el('span',{},diagnosis.label || 'Diagnostic fără denumire'),selected?icon('check',16):null],
+          ()=>choose(diagnosis),'button secondary diagnosis-picker-option',{'aria-pressed':String(selected)});
+      })))));
+    if(!groups.length)results.append(el('p',{class:'studio-note',role:'status'},
+      search.value.trim()?'Niciun diagnostic găsit.':'Catalogul nu conține diagnostice.'));
+    results.scrollTop=0;
+  }
+  function choose(diagnosis){
+    dialog.close();
+    if(item!==currentCase() || diagnosis?.id===selectedId)return;
+    changeCase(current=>{
+      current.diagnosisIds=diagnosis?[diagnosis.id]:[];
+      const section=current.sections.find(row=>row.id==='diagnosis');
+      if(diagnosis && !section.items.length)section.items.push({id:uid('point'),text:diagnosis.label});
+      if(caseNaming().mode==='diagnosis')renameCaseByDiagnosis(current);
+    });
+    render();
+    document.querySelector('.diagnosis-picker-trigger')?.focus({preventScroll:true});
+  }
+  refreshResults();
+  const dialog=modal('Alege diagnosticul pozitiv',el('div',{class:'diagnosis-picker'},
+    el('label',{class:'studio-field'},el('span',{},'Caută după denumire sau cuvinte-cheie'),search),results),[
+    selectedId?button('Elimină diagnosticul selectat',()=>choose(null),'button ghost'):null,
+    button('Renunță',()=>dialog.close(),'button secondary'),
+  ],{stacked:true});
+  const title=dialog.querySelector('.modal-head h2');
+  title.id='positive-diagnosis-picker-title';
+  dialog.setAttribute('aria-labelledby',title.id);
+  search.focus();
+}
+
+function renderCaseNotes(item,{observationControls,removeObservation,refreshObservationOrder}){
   const notes=document.createDocumentFragment();
   const state=caseView();
   notes.append(el('details',{class:'studio-form-section studio-notes-details',open:state.caseDetailsOpen,
     ontoggle:event=>{state.caseDetailsOpen=event.target.open;}},el('summary',{},'Detalii caz'),
     field('Numele cazului',item.title,value=>changeCase(c=>c.title=value)),
     selectField('Capitol',draft.pack.curriculum.chapters,item.chapterId,value=>changeCase(c=>c.chapterId=value)),
-    selectField('Diagnosticul pozitiv',[{id:'',label:'Nu este precizat / alege un diagnostic'},...draft.pack.diagnoses.map(d=>({id:d.id,label:d.label}))],item.diagnosisIds[0] || '',value=>{
-      changeCase(c=>{c.diagnosisIds=value?[value]:[];const section=c.sections.find(s=>s.id==='diagnosis');if(value && !section.items.length)section.items.push({id:uid('point'),text:draft.pack.diagnoses.find(d=>d.id===value).label});});render();
-    }),el('p',{class:'studio-note'},'Adaugă sau redenumește diagnosticele din fila „Diagnostice”. Cazurile fără diagnostic pot fi studiate, fără întrebare automată de diagnostic.')));
+    positiveDiagnosisField(item),el('p',{class:'studio-note'},'Adaugă sau redenumește diagnosticele din fila „Diagnostice”. Scrie explicațiile în notițele cazului. În Study, fiecare notiță poate fi autoevaluată separat.')));
   for(const [sectionId,labelText] of Object.entries(SECTION_LABELS)){
     let section=item.sections.find(s=>s.id===sectionId);if(!section){section={id:sectionId,label:labelText,items:[],status:'missing'};item.sections.push(section);}
     const group=el('section',{class:'studio-form-section'},el('h2',{},labelText));
     for(const entry of section.items){
-      const input=el('textarea',{value:entry.text,'aria-label':labelText,oninput:event=>changeCase(()=>{entry.text=event.target.value;})});
+      const input=el('textarea',{value:entry.text,'aria-label':labelText,
+        oninput:event=>changeCase(()=>{entry.text=event.target.value;})});
       const toolsRow=el('div',{class:'studio-item-tools'});
       if(sectionId==='differentials'){
-        const target=el('select',{class:'select','aria-label':'Cazul diagnosticului diferențial',onchange:event=>{changeCase(()=>{if(event.target.value)entry.targetCaseId=event.target.value;else delete entry.targetCaseId;});}},el('option',{value:''},'Fără legătură către un caz'),...draft.pack.cases.filter(row=>row.id!==item.id).map(row=>el('option',{value:row.id,selected:row.targetCaseId===row.id},row.title)));
+        const target=el('select',{class:'select','aria-label':'Cazul diagnosticului diferențial',onchange:event=>{changeCase(()=>{if(event.target.value){entry.targetCaseId=event.target.value;affectsV2();}else delete entry.targetCaseId;});}},el('option',{value:''},'Fără legătură către un caz'),...draft.pack.cases.filter(row=>row.id!==item.id).map(row=>el('option',{value:row.id,selected:entry.targetCaseId===row.id},caseLabel(draft.pack,row))));
         toolsRow.append(target);
       }
       group.append(el('div',{class:'studio-item studio-observation-entry','data-observation-id':entry.id},
         el('div',{class:'studio-observation-fields'},input,toolsRow),
         observationControls(entry),
-        button(icon('close',13),()=>{
-          changeCase(c=>{
-            section.items=section.items.filter(p=>p.id!==entry.id);
-            c.annotations=c.annotations.filter(row=>row.itemId!==entry.id);
-            if(c.structured)c.structured.observations=c.structured.observations.filter(row=>row.itemId!==entry.id);
-          });
-          removeObservation(entry.id);render();
-        },'icon-button studio-remove-observation',{'aria-label':'Șterge observația'})));
+        el('div',{class:'studio-observation-tools'},
+          button(icon('close',13),()=>{
+            changeCase(c=>{
+              section.items=section.items.filter(p=>p.id!==entry.id);
+              c.annotations=c.annotations.filter(row=>row.itemId!==entry.id);
+            });
+            removeObservation(entry.id);render();
+          },'icon-button studio-remove-observation',{'aria-label':'Șterge notița'}),
+          button(icon('grip',22),null,'icon-button studio-drag-observation',{
+            'aria-label':'Mută observația',title:'Ține apăsat și trage pentru a schimba ordinea în secțiune.',
+            disabled:section.items.length<2,
+          }))));
     }
-    group.append(button([icon('plus',13),'Adaugă observație'],()=>{changeCase(()=>section.items.push({id:uid('point'),text:''}));render();},'button ghost'));notes.append(group);
+    group.append(button([icon('plus',13),'Adaugă notiță'],()=>{changeCase(()=>section.items.push({id:uid('point'),text:''}));render();},'button ghost'));
+    if(section.items.length>1)observationReorder(group,(from,to)=>{
+      changeCase(()=>{
+        const [entry]=section.items.splice(from,1);
+        section.items.splice(to,0,entry);
+      });
+      refreshObservationOrder();
+    });
+    notes.append(group);
   }
-  notes.append(structuredEditor(item),notesEditor(item));
   if(item.referenceText)notes.append(el('details',{class:'studio-source'},el('summary',{},'Transcrierea sursă păstrată'),item.referenceText));
   return notes;
 }
 
-function structuredEditor(item){
-  const wrapper=el('section',{class:'studio-form-section'},el('h2',{},'Observații structurate & note'));
-  if(!item.structured){
-    wrapper.append(el('p',{class:'studio-note'},'Observațiile scrise liber rămân pentru studiu. Pentru notare automată, creează tipuri de observații în fila „Bănci de răspunsuri” și mapează aici observațiile acestui caz. Notele nu generează întrebări automat.'),button('Creează observații structurate',()=>{remember();ensureStructured(item);changed();render();},'button secondary'));
-    return wrapper;
-  }
-  const structured=item.structured;
-  if(structured.status==='reviewed')structured.status='source-derived';
-  const status=el('select',{class:'select',onchange:event=>{structured.status=event.target.value;changed();}},...[['draft','Schiță — nu se notează'],['source-derived','Derivat din sursă']].map(([value,text])=>el('option',{value,selected:structured.status===value},text)));
-  wrapper.append(el('label',{class:'studio-field'},el('span',{},'Starea observațiilor'),status),el('p',{class:'studio-note'},'Câmpurile necompletate nu sunt evaluate. Notele sunt doar pentru învățare și nu intră în notare.'));
-  for(const sectionId of ['examination','projection','differentials','investigations']){
-    const rows=bankChoiceRows(item.chapterId,sectionId),group=el('div',{class:'studio-structured-choice'},el('span',{class:'field-label'},SECTION_LABELS[sectionId]));
-    if(!rows.length)group.append(el('p',{class:'field-help'},'Nu există variante pentru acest capitol. Adaugă-le în „Bănci de răspunsuri”.'));
-    else group.append(el('div',{class:'studio-checks'},...rows.map(option=>{const input=el('input',{type:'checkbox',checked:(structured.choices?.[sectionId]||[]).includes(option.id),onchange:()=>{ensureStructured(item);const set=new Set(structured.choices[sectionId]||[]);if(input.checked)set.add(option.id);else set.delete(option.id);structured.choices[sectionId]=[...set];changed();}});return el('label',{},input,option.label);})));
-    wrapper.append(group);
-  }
-  const bank=findChapterBank(item.chapterId),types=bank?.sections?.findings?.types || [];
-  const observations=el('div',{class:'studio-observations'},el('h3',{},'Observații'));
-  if(!types.length)observations.append(el('p',{class:'field-help'},'Creează mai întâi tipuri de observații pentru acest capitol.'));
-  for(const [index,row] of (structured.observations||[]).entries()){
-    const type=types.find(itemType=>itemType.id===row.typeId),finding=item.sections.find(s=>s.id==='findings')?.items.find(p=>p.id===row.itemId);
-    const typeSelect=el('select',{class:'select','aria-label':'Tipul observației',onchange:event=>{remember();const next=types.find(itemType=>itemType.id===event.target.value);row.typeId=event.target.value;row.values={};if(next && finding)finding.text=finding.text||next.label;changed();render();}},...types.map(itemType=>el('option',{value:itemType.id,selected:itemType.id===row.typeId},itemType.label)));
-    const card=el('div',{class:'studio-observation'},el('div',{class:'studio-observation-head'},el('strong',{},`Observația ${index+1}`),typeSelect,button(icon('close',13),()=>{remember();structured.observations=structured.observations.filter(candidate=>candidate!==row);changed();render();},'icon-button',{'aria-label':'Șterge observația'})));
-    card.append(el('p',{class:'field-help'},`Text sursă: ${finding?.text || row.itemId}`));
-    for(const fieldDef of type?.fields || []){
-      const value=row.values?.[fieldDef.id];
-      if(fieldDef.kind==='measurementMm'){
-        const input=el('input',{type:'number',min:'0',step:'0.1',value:value??'','aria-label':fieldDef.label,oninput:event=>{remember();const number=Number(event.target.value);if(Number.isFinite(number)&&number>0)row.values={...(row.values||{}),[fieldDef.id]:Math.round(number*10)/10};else delete (row.values||{})[fieldDef.id];changed();}});
-        card.append(el('label',{class:'studio-field'},el('span',{},`${fieldDef.label} (mm)`),input));
-      }else if(fieldDef.kind==='single'){
-        const select=el('select',{class:'select','aria-label':fieldDef.label,onchange:event=>{remember();const set=event.target.value?[event.target.value]:[];row.values={...(row.values||{}),[fieldDef.id]:set};changed();}},el('option',{value:''},'Necompletat'),...fieldDef.options.map(option=>el('option',{value:option.id,selected:(value||[])[0]===option.id},option.label)));
-        card.append(el('label',{class:'studio-field'},el('span',{},fieldDef.label),select));
-      }else{
-        const checks=el('div',{class:'studio-checks'},...fieldDef.options.map(option=>{const input=el('input',{type:'checkbox',checked:(value||[]).includes(option.id),onchange:()=>{remember();const set=new Set(row.values?.[fieldDef.id]||[]);if(input.checked)set.add(option.id);else set.delete(option.id);row.values={...(row.values||{}),[fieldDef.id]:[...set]};changed();}});return el('label',{},input,option.label);}));
-        card.append(el('div',{class:'studio-field'},el('span',{},fieldDef.label),checks));
-      }
-    }
-    card.append(field('Notă de studiu pentru această observație',row.note||'',value=>{remember();row.note=value;changed();},{textarea:true,help:'Nota nu este folosită automat în întrebări sau notare.'}));
-    observations.append(card);
-  }
-  observations.append(button([icon('plus',13),'Adaugă observație'],()=>{
-    const type=types[0];if(!type){toast('Creează un tip de observație în fila „Bănci de răspunsuri”.',true);return;}
-    remember();ensureStructured(item);const findingSection=item.sections.find(s=>s.id==='findings') || (item.sections.push({id:'findings',label:SECTION_LABELS.findings,items:[],status:'missing'}),item.sections.find(s=>s.id==='findings'));
-    const point={id:uid('point'),text:type.label};findingSection.items.push(point);structured.observations.push({itemId:point.id,typeId:type.id,values:{}});changed();render();
-  },'button secondary'));
-  wrapper.append(observations);
-  return wrapper;
-}
+function observationReorder(group,onReorder){
+  const motion=matchMedia('(prefers-reduced-motion: no-preference)');
+  const animations=new WeakMap();
+  let drag=null,frame=0;
 
-function notesEditor(item){
-  const structured=item.structured;
-  const details=el('details',{class:'studio-form-section studio-notes-details'},el('summary',{},'Note de studiu (opționale)'));
-  details.append(el('p',{class:'studio-note'},'Notele sunt păstrate pentru învățare și transparență. Nu sunt folosite automat pentru întrebări sau notare. Dacă vrei să testezi o notă, scrie o întrebare proprie în fila „Grile”.'));
-  for(const [sectionId,label] of Object.entries(SECTION_LABELS)){
-    details.append(field(`Notă — ${label}`,structured?.sectionNotes?.[sectionId]||'',value=>{remember();const current=ensureStructured(item);current.sectionNotes={...(current.sectionNotes||{})};if(value.trim())current.sectionNotes[sectionId]=value;else delete current.sectionNotes[sectionId];changed();},{textarea:true}));
+  function snap(to){
+    if(to===drag.to)return;
+    const {row,peers,after}=drag;
+    const starts=motion.matches?peers.map(peer=>peer.getBoundingClientRect().top):[];
+    group.insertBefore(row,peers[to] || after);
+    drag.to=to;
+    if(!motion.matches)return;
+    for(const peer of peers)animations.get(peer)?.cancel();
+    peers.forEach((peer,index)=>{
+      const offset=starts[index]-peer.getBoundingClientRect().top;
+      if(Math.abs(offset)<1)return;
+      animations.set(peer,peer.animate([{transform:`translateY(${offset}px)`},{transform:'none'}],
+        {duration:150,easing:'ease-out'}));
+    });
   }
-  return details;
-}
 
-function renderBanks(work){
-  const chapters=draft.pack.curriculum.chapters;
-  const selected=selectedChapters.bank && chapters.some(row=>row.id===selectedChapters.bank)?selectedChapters.bank:chapters[0]?.id;
-  selectedChapters.bank=selected;
-  work.append(el('div',{class:'studio-title'},el('h1',{},'Bănci de răspunsuri'),badge('VARIANTE PE CAPITOL')));
-  work.append(el('p',{class:'studio-note'},'Fiecare capitol are propriile variante. Observațiile au tipuri și câmpuri; celelalte secțiuni au liste de variante. Identificatorii sunt stabili, deci poți redenumi fără să strici cazurile. Notele nu se transformă automat în întrebări.'));
-  work.append(selectField('Capitolul',chapters,selected,value=>{selectedChapters.bank=value;render();}));
-  const bank=findChapterBank(selected);
-  if(!bank){
-    work.append(el('section',{class:'studio-form-section'},el('p',{class:'studio-note'},'Capitolul nu are încă o bancă. Creează una pentru a putea adăuga variante și tipuri de observații.'),button('Creează banca pentru acest capitol',()=>{remember();chapterBank(selected);changed();render();},'button secondary')));
-    return;
+  function place(){
+    const {x,y,offsetX,offsetY,preview,peers}=drag;
+    preview.style.transform=`translate3d(${x-offsetX}px,${y-offsetY}px,0)`;
+    const inside=group.contains(document.elementFromPoint(x,y));
+    group.classList.toggle('is-drop-valid',inside);
+    if(!inside)return false;
+    const groupTop=group.getBoundingClientRect().top+group.clientTop;
+    // offsetTop uses the layout position even while peers are sliding into place.
+    const to=peers.findIndex(row=>y<groupTop+row.offsetTop+row.offsetHeight/2);
+    snap(to<0?peers.length:to);
+    return true;
   }
-  for(const sectionId of ['examination','projection','differentials','investigations']){
-    const rows=bank.sections?.[sectionId]?.options || [];
-    const card=el('section',{class:'studio-form-section'},el('h2',{},SECTION_LABELS[sectionId]),el('p',{class:'field-help'},'Apare ca opțiuni de răspuns în exercițiile acestui capitol.'));
-    for(const option of rows){
-      const usage=bankOptionUsage(selected,sectionId,option.id);
-      const input=el('input',{type:'text',value:option.label,oninput:event=>{option.label=event.target.value;changed();}});
-      card.append(el('div',{class:'studio-bank-row'},input,el('small',{class:'field-help'},usage?`${usage} cazuri`:''),button(icon('close',13),()=>{if(usage){toast('Varianta este folosită de un caz. Elimină mai întâi selecțiile.',true);return;}remember();bank.sections[sectionId].options=rows.filter(row=>row.id!==option.id);changed();render();},'icon-button',{'aria-label':'Șterge varianta'})));
+
+  function animate(){
+    if(!group.isConnected){finish(false);return;}
+    const {x,y,scroller}=drag;
+    const pane=scroller.getBoundingClientRect(),section=group.getBoundingClientRect();
+    const top=Math.max(pane.top,0),bottom=Math.min(pane.bottom,window.innerHeight);
+    const edge=32;
+    if(x>=section.left && x<=section.right && y>=top && y<=bottom){
+      if(y<top+edge && section.top<top)scroller.scrollTop-=Math.ceil((top+edge-y)/3);
+      else if(y>bottom-edge && section.bottom>bottom)scroller.scrollTop+=Math.ceil((y-bottom+edge)/3);
     }
-    card.append(button([icon('plus',13),'Adaugă variantă'],()=>{remember();bankSection(selected,sectionId).options.push({id:uid('option'),label:'Varianta nouă'});changed();render();},'button ghost'));
-    work.append(card);
+    place();
+    frame=requestAnimationFrame(animate);
   }
-  const findings=bank.sections?.findings || {types:[]};
-  const findingsCard=el('section',{class:'studio-form-section'},el('h2',{},'Tipuri de observații (Semiologie)'),el('p',{class:'field-help'},'Tipurile sunt specifice capitolului: opacitate, hipertransparență etc. pentru Respirator; nișă, imagine de adiție etc. pentru Digestiv.'));
-  for(const type of findings.types || []){
-    const usage=observationTypeUsage(selected,type.id);
-    const typeCard=el('div',{class:'studio-bank-type'},el('div',{class:'studio-bank-row'},el('strong',{},'Tip'),el('input',{type:'text',value:type.label,oninput:event=>{type.label=event.target.value;changed();}}),el('small',{class:'field-help'},usage?`${usage} observații`:''),button(icon('close',13),()=>{if(usage){toast('Tipul este folosit de un caz. Elimină mai întâi observațiile.',true);return;}remember();findings.types=findings.types.filter(row=>row.id!==type.id);changed();render();},'icon-button',{'aria-label':'Șterge tipul'})));
-    for(const fieldDef of type.fields){
-      const fieldUsage=(draft.pack.cases||[]).filter(item=>item.chapterId===selected && item.structured?.observations?.some(row=>row.typeId===type.id && row.values?.[fieldDef.id]!==undefined)).length;
-      const kind=el('select',{class:'select','aria-label':'Tipul câmpului',onchange:event=>{remember();fieldDef.kind=event.target.value;if(fieldDef.kind==='measurementMm')delete fieldDef.options;else if(!fieldDef.options)fieldDef.options=[{id:uid('option'),label:'Varianta 1'}];changed();render();}},...[['single','O singură variantă'],['multiple','Mai multe variante'],['measurementMm','Măsurare în mm']].map(([value,text])=>el('option',{value,selected:fieldDef.kind===value},text)));
-      const row=el('div',{class:'studio-bank-field'},el('input',{type:'text',value:fieldDef.label,oninput:event=>{fieldDef.label=event.target.value;changed();}}),kind,el('small',{class:'field-help'},fieldUsage?`${fieldUsage} valori`:''),button(icon('close',13),()=>{if(fieldUsage){toast('Câmpul are valori într-un caz. Golește-le mai întâi.',true);return;}remember();type.fields=type.fields.filter(row=>row.id!==fieldDef.id);changed();render();},'icon-button',{'aria-label':'Șterge câmpul'}));
-      typeCard.append(row);
-      if(fieldDef.kind!=='measurementMm'){
-        const choices=el('div',{class:'studio-bank-options'});
-        for(const option of fieldDef.options || []){
-          choices.append(el('div',{class:'studio-bank-row'},el('input',{type:'text',value:option.label,oninput:event=>{option.label=event.target.value;changed();}}),button(icon('close',13),()=>{const used=(draft.pack.cases||[]).filter(item=>item.chapterId===selected && item.structured?.observations?.some(observation=>observation.typeId===type.id && (observation.values?.[fieldDef.id]||[]).includes(option.id))).length;if(used){toast('Varianta este folosită într-un caz.',true);return;}remember();fieldDef.options=fieldDef.options.filter(row=>row.id!==option.id);changed();render();},'icon-button',{'aria-label':'Șterge varianta'})));
-        }
-        choices.append(button([icon('plus',13),'Adaugă variantă'],()=>{remember();fieldDef.options.push({id:uid('option'),label:'Varianta nouă'});changed();render();},'button ghost'));
-        typeCard.append(choices);
-      }
+
+  function finish(commit){
+    const {row,preview,pointerId,controller,from,to}=drag;
+    if(preview && !commit && group.isConnected)snap(from);
+    const floating=preview?.getBoundingClientRect();
+    drag=null;
+    cancelAnimationFrame(frame);
+    controller.abort();
+    if(group.hasPointerCapture(pointerId))group.releasePointerCapture(pointerId);
+    preview?.remove();
+    row.classList.remove('is-drop-slot');
+    group.classList.remove('is-reordering','is-drop-valid');
+    if(!floating || !group.isConnected)return;
+    if(commit && from!==to)onReorder(from,to);
+    if(motion.matches){
+      const target=row.getBoundingClientRect();
+      animations.set(row,row.animate([
+        {transform:`translate(${floating.left-target.left}px,${floating.top-target.top}px)`,opacity:.85,zIndex:2},
+        {transform:'none',opacity:1,zIndex:2},
+      ],{duration:160,easing:'ease-out'}));
     }
-    typeCard.append(button([icon('plus',13),'Adaugă câmp'],()=>{remember();type.fields.push({id:uid('field'),label:'Câmp nou',kind:'single',options:[{id:uid('option'),label:'Varianta 1'}]});changed();render();},'button ghost'));
-    findingsCard.append(typeCard);
   }
-  findingsCard.append(button([icon('plus',13),'Adaugă tip de observație'],()=>{remember();bankSection(selected,'findings').types.push({id:uid('type'),label:'Tip nou',fields:[]});changed();render();},'button secondary'));
-  work.append(findingsCard);
+
+  group.addEventListener('pointerdown',event=>{
+    const handle=event.target.closest('.studio-drag-observation');
+    if(!handle || drag || !event.isPrimary || event.button!==0)return;
+    const row=handle.closest('[data-observation-id]');
+    const rows=[...group.querySelectorAll(':scope > [data-observation-id]')];
+    const from=rows.indexOf(row),bounds=row.getBoundingClientRect();
+    const controller=new AbortController();
+    drag={row,from,to:from,peers:rows.filter(peer=>peer!==row),after:rows.at(-1).nextElementSibling,
+      scroller:group.closest('.studio-notes-body'),pointerId:event.pointerId,controller,
+      startX:event.clientX,startY:event.clientY,offsetX:event.clientX-bounds.left,offsetY:event.clientY-bounds.top};
+    event.preventDefault();
+    group.setPointerCapture(event.pointerId);
+    window.addEventListener('blur',()=>finish(false),{signal:controller.signal});
+    window.addEventListener('keydown',event=>{
+      if(event.key!=='Escape')return;
+      event.preventDefault();
+      event.stopPropagation();
+      finish(false);
+    },{capture:true,signal:controller.signal});
+  });
+  group.addEventListener('pointermove',event=>{
+    if(drag?.pointerId!==event.pointerId)return;
+    drag.x=event.clientX;drag.y=event.clientY;
+    if(drag.preview || Math.hypot(drag.x-drag.startX,drag.y-drag.startY)<5)return;
+    const {row}=drag;
+    const preview=row.cloneNode(true);
+    preview.removeAttribute('data-observation-id');
+    preview.classList.add('studio-observation-ghost');
+    preview.setAttribute('aria-hidden','true');
+    preview.inert=true;
+    preview.style.width=`${row.getBoundingClientRect().width}px`;
+    const controls=preview.querySelectorAll('textarea, select');
+    row.querySelectorAll('textarea, select').forEach((input,index)=>{controls[index].value=input.value;});
+    drag.preview=preview;
+    animations.get(row)?.cancel();
+    row.classList.add('is-drop-slot');
+    group.classList.add('is-reordering');
+    document.body.append(preview);
+    animate();
+  });
+  group.addEventListener('pointerup',event=>{
+    if(drag?.pointerId!==event.pointerId)return;
+    drag.x=event.clientX;drag.y=event.clientY;
+    finish(Boolean(drag.preview && place()));
+  });
+  for(const type of ['pointercancel','lostpointercapture'])group.addEventListener(type,event=>{
+    if(drag?.pointerId===event.pointerId)finish(false);
+  });
 }
 
 function renderCatalogue(work){
+  const collapsed=editorPreferences.collapsedDiagnosisChapters ??= new Set();
+  const pack=draft.pack,chapters=pack.curriculum.chapters;
   work.append(el('div',{class:'studio-title'},el('h1',{},'Catalogul de diagnostice'),badge(`${draft.pack.diagnoses.length} INTRĂRI`)),
-    el('p',{class:'studio-note'},'În Study, diagnosticul apare pe măsură ce studentul îi tastează denumirea completă. Poți adăuga cuvinte-cheie pentru o căutare mai rapidă, de exemplu „tumoră” sau „os” pentru un fibrom osos.'));
-  const keywordLabel='Cuvinte-cheie (opțional, separate prin virgulă)';
-  const parseKeywords=value=>value.split(',').map(keyword=>keyword.trim()).filter(Boolean);
-  const keywords=el('input',{type:'text'});
-  const name=el('input',{type:'text',placeholder:'Denumirea completă','aria-label':'Diagnostic nou'}),chapter=el('select',{'aria-label':'Capitolul diagnosticului'},...draft.pack.curriculum.chapters.map(c=>el('option',{value:c.id},c.label)));
+    el('p',{class:'studio-note'},'Asociază diagnosticele din catalog cu cazurile. În Study, studenții le văd ca referință când își verifică răspunsul.'));
+  const name=el('input',{type:'text',placeholder:'Denumirea completă','aria-label':'Diagnostic nou'}),chapter=el('select',{'aria-label':'Capitolul diagnosticului'},...chapters.map(c=>el('option',{value:c.id},c.label)));
   work.append(el('section',{class:'studio-form-section'},el('h2',{},'Diagnostic nou'),el('label',{class:'studio-field'},el('span',{},'Denumire'),name),el('label',{class:'studio-field'},el('span',{},'Capitol'),chapter),
-    el('label',{class:'studio-field'},el('span',{},keywordLabel),keywords),button('Adaugă în catalog',()=>{
-    const label=name.value.trim();if(!label){toast('Completează denumirea.',true);return;}
-    if(draft.pack.diagnoses.some(d=>normalise(d.label)===normalise(label))){toast('Diagnosticul există deja în catalog.',true);return;}
-    remember();draft.pack.diagnoses.push({id:uid('diagnosis'),label,chapterIds:[chapter.value],keywords:parseKeywords(keywords.value)});changed();render();
-  })));
+    button('Adaugă în catalog',()=>{
+      const label=name.value.trim();if(!label){toast('Completează denumirea.',true);return;}
+      if(draft.pack.diagnoses.some(d=>normalise(d.label)===normalise(label))){toast('Diagnosticul există deja în catalog.',true);return;}
+      if(!chapter.value){toast('Adaugă un capitol în fila „Programa”.',true);return;}
+      const diagnosis={id:uid('diagnosis'),label,chapterIds:[chapter.value]};
+      remember();draft.pack.diagnoses.push(diagnosis);collapsed.delete(chapter.value);
+      focusField(diagnosis.id);changed();render();
+    })));
   const list=el('div',{class:'studio-panel-list'});
-  for(const diagnosis of draft.pack.diagnoses)list.append(el('section',{class:'studio-catalogue-row'},
-    field('Denumire completă',diagnosis.label,value=>{remember();diagnosis.label=value;changed();}),
-    field(keywordLabel,(diagnosis.keywords ?? diagnosis.aliases ?? []).join(', '),value=>{
-      diagnosis.keywords=parseKeywords(value);delete diagnosis.aliases;changed();
-    }),
-    el('div',{class:'studio-checks'},...draft.pack.curriculum.chapters.map(c=>{const input=el('input',{type:'checkbox',checked:diagnosis.chapterIds.includes(c.id),onchange:()=>{if(input.checked)diagnosis.chapterIds=[...new Set([...diagnosis.chapterIds,c.id])];else diagnosis.chapterIds=diagnosis.chapterIds.filter(id=>id!==c.id);changed();}});return el('label',{},input,c.label);}))));
+  const inputsByDiagnosis=new Map(),rowsByChapter=new Map();
+  const pendingReorder=new Set();
+  let pointerDown=false,reorderFrame=0;
+  function scheduleReorder(){
+    if(pointerDown || reorderFrame || !pendingReorder.size)return;
+    reorderFrame=requestAnimationFrame(()=>{
+      reorderFrame=0;
+      if(pointerDown || !list.isConnected)return;
+      for(const group of diagnosisGroups(pack)){
+        const {content,rows}=rowsByChapter.get(group.id);
+        let next=null;
+        for(let index=group.items.length-1;index>=0;index--){
+          const id=group.items[index].id,row=rows.get(id);
+          if(pendingReorder.has(id) && row.nextElementSibling!==next)content.insertBefore(row,next);
+          next=row;
+        }
+      }
+      pendingReorder.clear();
+    });
+  }
+  // Keep rows under the pointer stable until the click that ended the edit has finished.
+  work.addEventListener('pointerdown',event=>{
+    const focused=document.activeElement;
+    if(!event.isPrimary || event.target===focused || !list.contains(focused) || !focused.matches('input[type="text"]'))return;
+    pointerDown=true;
+    const listeners=new AbortController();
+    const release=end=>{
+      if(end.type!=='blur' && end.pointerId!==event.pointerId)return;
+      listeners.abort();pointerDown=false;
+      scheduleReorder();
+    };
+    for(const eventName of ['pointerup','pointercancel','blur'])window.addEventListener(eventName,release,{signal:listeners.signal});
+  });
+
+  for(const group of diagnosisGroups(pack)){
+    const content=el('div',{class:'diagnosis-chapter-content'}),rows=new Map();
+    rowsByChapter.set(group.id,{content,rows});
+    for(const diagnosis of group.items){
+      const nameField=field('Denumire completă',diagnosis.label,value=>{
+        remember();diagnosis.label=value;changed();
+        for(const other of inputsByDiagnosis.get(diagnosis.id))if(other!==input)other.value=value;
+      },{controlId:diagnosis.id});
+      const input=nameField.querySelector('input');
+      if(!inputsByDiagnosis.has(diagnosis.id))inputsByDiagnosis.set(diagnosis.id,[]);
+      inputsByDiagnosis.get(diagnosis.id).push(input);
+      input.addEventListener('change',()=>{
+        pendingReorder.add(diagnosis.id);
+        scheduleReorder();
+      });
+      const row=el('section',{class:'studio-catalogue-row'},nameField,
+        el('div',{class:'studio-checks studio-catalogue-tools'},...chapters.map(chapter=>{
+          const chapterIds=diagnosis.chapterIds ?? [];
+          const checkbox=el('input',{type:'checkbox',checked:chapterIds.includes(chapter.id),onchange:()=>{
+            if(!checkbox.checked && chapterIds.length<=1){
+              checkbox.checked=true;toast('Diagnosticul are nevoie de cel puțin un capitol.',true);return;
+            }
+            remember();
+            diagnosis.chapterIds=checkbox.checked?[...chapterIds,chapter.id]:chapterIds.filter(id=>id!==chapter.id);
+            changed();render();
+          }});
+          return el('label',{},checkbox,chapter.label);
+        }),button([icon('trash',14),'Șterge diagnosticul'],()=>deleteDiagnosis(diagnosis),'button ghost studio-danger-text')));
+      rows.set(diagnosis.id,row);
+      content.append(row);
+    }
+    list.append(diagnosisChapter(group,content,{open:!collapsed.has(group.id),onToggle:event=>{
+      if(!event.target.isConnected)return;
+      if(event.target.open)collapsed.delete(group.id);else collapsed.add(group.id);
+    }}));
+  }
   work.append(list);
 }
 
@@ -523,67 +970,40 @@ function renderCurriculum(work){
   work.append(el('div',{class:'studio-title'},el('h1',{},'Pachet & programă')));
   const form=el('div',{class:'studio-main-form'},el('section',{class:'studio-form-section'},
     field('Numele pachetului',draft.pack.title,value=>{draft.pack.title=value;changed();}),
-    field('Versiunea pachetului',draft.pack.revision,value=>{draft.pack.revision=value;draft.bank.revision=value;changed();},{help:'La publicarea unei corecturi, schimbă versiunea. Identificatorii cazurilor rămân stabili.'}),
+    field('Versiunea pachetului',draft.pack.revision,value=>{draft.pack.revision=value;changed();},{help:'La publicarea unei corecturi, schimbă versiunea. Identificatorii cazurilor rămân stabili.'}),
     field('Descriere',draft.pack.description,value=>{draft.pack.description=value;changed();},{textarea:true}),
     field('Materia / programa',draft.pack.curriculum.title,value=>{draft.pack.curriculum.title=value;changed();}),
     field('Ediție / an universitar',draft.pack.curriculum.edition,value=>{draft.pack.curriculum.edition=value;changed();}),
     field('Sursa și dreptul de distribuire',draft.pack.source.note,value=>{draft.pack.source.note=value;changed();},{textarea:true,help:'Pachetul și aplicația au distribuții separate. Include doar imagini și texte pe care le poți distribui.'}),
     el('p',{class:'studio-note'},`Identificator stabil: ${draft.pack.id}`)));
   const chapters=el('section',{class:'studio-form-section'},el('h2',{},'Capitole'));
-  for(const chapter of draft.pack.curriculum.chapters)chapters.append(field('Titlul capitolului',chapter.label,value=>{chapter.label=value;changed();}));
-  chapters.append(button('Adaugă capitol',()=>{remember();const chapter={id:uid('chapter'),label:'Capitol nou'};draft.pack.curriculum.chapters.push(chapter);draft.pack.curriculum.scopes[0]?.chapterIds.push(chapter.id);changed();render();},'button secondary'));form.append(chapters);
+  for(const chapter of draft.pack.curriculum.chapters)chapters.append(el('div',{class:'studio-entity-row'},
+    field('Titlul capitolului',chapter.label,value=>{chapter.label=value;changed();syncChapterLabel(chapter.id,value);},{controlId:chapter.id}),
+    button(icon('trash',16),()=>deleteChapter(chapter),'icon-button studio-danger-icon',{'aria-label':`Șterge capitolul ${chapter.label || ''}`,title:'Șterge capitolul'})));
+  chapters.append(button('Adaugă capitol',()=>{remember();const chapter={id:uid('chapter'),label:''};draft.pack.curriculum.chapters.push(chapter);draft.pack.curriculum.scopes[0]?.chapterIds.push(chapter.id);focusField(chapter.id);changed();render();},'button secondary'));form.append(chapters);
   form.append(el('h2',{},'Domenii de examen'),el('p',{class:'studio-note'},'Definește explicit capitolele unui colocviu sau ale examenului final. Aplicația nu presupune unde sunt limitele programei.'));
   for(const scope of draft.pack.curriculum.scopes){
-    form.append(el('section',{class:'studio-scope'},field('Numele evaluării',scope.label,value=>{scope.label=value;changed();}),el('div',{class:'studio-checks'},...draft.pack.curriculum.chapters.map(c=>{const input=el('input',{type:'checkbox',checked:scope.chapterIds.includes(c.id),onchange:()=>{scope.chapterIds=input.checked?[...new Set([...scope.chapterIds,c.id])]:scope.chapterIds.filter(id=>id!==c.id);changed();}});return el('label',{},input,c.label);}))))
+    form.append(el('section',{class:'studio-scope'},
+      el('div',{class:'studio-entity-row'},
+        field('Numele evaluării',scope.label,value=>{scope.label=value;changed();},{controlId:scope.id}),
+        button(icon('trash',16),()=>deleteScope(scope),'icon-button studio-danger-icon',{'aria-label':`Șterge domeniul ${scope.label || ''}`,title:'Șterge domeniul'})),
+      el('div',{class:'studio-checks'},...draft.pack.curriculum.chapters.map(c=>{const input=el('input',{type:'checkbox',checked:scope.chapterIds.includes(c.id),onchange:()=>{if(!input.checked&&scope.chapterIds.length<=1){input.checked=true;toast('Domeniul are nevoie de cel puțin un capitol.',true);return;}scope.chapterIds=input.checked?[...new Set([...scope.chapterIds,c.id])]:scope.chapterIds.filter(id=>id!==c.id);changed();}});return el('label',{},input,el('span',{'data-chapter-label':c.id},c.label||'Capitol fără nume'));}))))
   }
-  form.append(button('Adaugă domeniu de examen',()=>{remember();draft.pack.curriculum.scopes.push({id:uid('scope'),label:'Evaluare nouă',chapterIds:draft.pack.curriculum.chapters.map(c=>c.id)});changed();render();},'button secondary'));
+  form.append(button('Adaugă domeniu de examen',()=>{remember();const scope={id:uid('scope'),label:'',chapterIds:draft.pack.curriculum.chapters.map(c=>c.id)};draft.pack.curriculum.scopes.push(scope);focusField(scope.id);changed();render();},'button secondary'));
   work.append(form);
 }
 
-function renderQuestions(work){
-  const item=currentCase();work.append(el('div',{class:'studio-title'},el('h1',{},'Întrebări pentru caz')));
-  if(!item){work.append(el('p',{},'Adaugă sau selectează mai întâi un caz.'));return;}
-  work.append(el('div',{class:'studio-banner'},'Întrebarea de diagnostic cu selecție din catalog este creată automat în Study. Întrebările de aici sunt opționale. Notele nu devin întrebări automat.'));
-  const questions=draft.bank.items.filter(q=>q.caseId===caseId);
-  work.append(button('Adaugă o grilă',()=>{
-    remember();const id=uid('question');draft.bank.items.push({id,caseId,sectionId:'diagnosis',kind:'mcq',prompt:'Care este diagnosticul pozitiv?',options:['a','b','c','d'].map(id=>({id,label:'',feedback:''})),correctOptionIds:['a'],feedback:''});changed();render();
-  },'button secondary'));
-  work.append(button('Adaugă răspuns scris',()=>{
-    remember();ensureBankV2();affectsV2();draft.bank.items.push({id:uid('question'),caseId,sectionId:'findings',kind:'written',prompt:'Explică observația din imagine.',rubric:''});changed();render();
-  },'button secondary'));
-  if(item.diagnosisIds.length)work.append(button('Propune o grilă de diagnostic',()=>{
-    const correct=draft.pack.diagnoses.find(d=>d.id===item.diagnosisIds[0]),others=shuffled(draft.pack.diagnoses.filter(d=>d.id!==correct.id && d.chapterIds.includes(item.chapterId))).slice(0,3);
-    if(!others.length){toast('Adaugă mai întâi alte diagnostice din capitol.',true);return;}
-    remember();draft.bank.items.push({id:uid('question'),caseId,sectionId:'diagnosis',kind:'mcq',prompt:'Care este diagnosticul pozitiv?',options:[correct,...others].map(d=>({id:d.id,label:d.label,feedback:''})),correctOptionIds:[correct.id],feedback:item.sections.find(s=>s.id==='diagnosis')?.items.map(p=>p.text).join('\n') || ''});changed();render();
-  },'button ghost'));
-  for(const q of questions){
-    const kind=q.kind || 'mcq';const touch=fn=>{fn();changed();};
-    const card=el('section',{class:'studio-question'},el('div',{class:'studio-question-kind'},badge(kind==='written'?'RĂSPUNS SCRIS':'Grilă',kind==='written'?'orange':'green')),selectField('Secțiunea evaluată',Object.entries(SECTION_LABELS).map(([id,label])=>({id,label})),q.sectionId,value=>touch(()=>q.sectionId=value)),field('Întrebarea',q.prompt,value=>touch(()=>q.prompt=value),{textarea:true}));
-    if(kind==='written'){
-      card.append(field('Baremul autorului',q.rubric || '',value=>touch(()=>q.rubric=value),{textarea:true,help:'Afișat după ce studentul răspunde. Nu este notat automat; studentul își verifică răspunsul.'}),
-        el('p',{class:'studio-note'},'Răspunsul scris și autoevaluarea nu intră niciodată în precizia automată.'),button('Elimină întrebarea',()=>{remember();draft.bank.items=draft.bank.items.filter(row=>row.id!==q.id);changed();render();},'button ghost'));
-    }else{
-      const options=el('div',{class:'studio-options'});
-      for(const option of q.options || []){
-        const radio=el('input',{type:'radio',name:q.id,checked:(q.correctOptionIds||[]).includes(option.id),'aria-label':'Marchează această opțiune drept corectă',onchange:()=>touch(()=>q.correctOptionIds=[option.id])});
-        options.append(el('div',{class:'studio-option'},radio,el('input',{type:'text',value:option.label,'aria-label':'Textul opțiunii',oninput:event=>touch(()=>option.label=event.target.value)})));
-        options.append(field('Explicația opțiunii (opțional)',option.feedback || '',value=>touch(()=>option.feedback=value)));
-      }
-      card.append(options,field('Explicația răspunsului',q.feedback,value=>touch(()=>q.feedback=value),{textarea:true}),
-        el('p',{class:'studio-note'},'Alternativele propuse sunt doar un punct de plecare; verifică să existe un singur răspuns optim.'),button('Elimină grila',()=>{remember();draft.bank.items=draft.bank.items.filter(row=>row.id!==q.id);changed();render();},'button ghost'));
-    }
-    work.append(card);
-  }
-}
-
-async function addImage(file){
+async function addImage(file,chapterId=pendingChapterId){
+  pendingChapterId=null;
   requireThat(draft,'Creează sau deschide mai întâi un pachet.');requireThat(file.size<=LIMITS.entry,'Imaginea depășește limita de 12 MiB.');
+  const chapters=draft.pack.curriculum.chapters,chapter=chapters.some(row=>row.id===chapterId)?chapterId:chapters[0]?.id;
+  requireThat(chapter,'Adaugă mai întâi un capitol în fila „Programă”.');
   const bytes=new Uint8Array(await file.arrayBuffer()),dims=imageDimensions(bytes);requireThat(dims.width*dims.height<=LIMITS.pixels,'Imaginea depășește 12 megapixeli.');
   const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join(''),id=uid('case'),path=`images/${id}.${dims.mime==='image/png'?'png':'jpeg'}`;
   remember();draft.files.set(path,new Blob([bytes],{type:dims.mime}));
-  draft.pack.cases.push({id,title:`Cazul ${String(draft.pack.cases.length+1).padStart(2,'0')}`,chapterId:draft.pack.curriculum.chapters[0].id,diagnosisIds:[],
+  draft.pack.cases.push({id,title:nextCaseTitle(),chapterId:chapter,diagnosisIds:[],
     images:[{id:'primary',path,width:dims.width,height:dims.height,sha256}],sections:Object.entries(SECTION_LABELS).map(([id,label])=>({id,label,items:[],status:'missing'})),annotations:[],referenceText:'',source:{document:'',page:null},completeness:'partial'});
-  caseId=id;tab='case';changed();await saveNow();render();
+  caseId=id;tab='case';editorPreferences.caseListOpen=true;(editorPreferences.chapters ??= {})[chapter]=true;changed();await saveNow();render();
 }
 
 async function addCaseImage(file,upload){
@@ -606,68 +1026,90 @@ async function addCaseImage(file,upload){
   changed();await saveNow();render();toast(role==='comparison'?'Imaginea de comparație a fost adăugată.':'Imaginea a fost adăugată cazului.');
 }
 
-function sanitiseForExport(){
-  const pack=draft.pack;
-  if(draft.bank?.version===2 || draft.bank?.items?.some(row=>row.kind==='written')){pack.version=2;if(draft.bank)draft.bank.version=2;}
-  if(pack.curriculum.chapterBanks){
-    for(const bank of pack.curriculum.chapterBanks){
-      for(const [sectionId,section] of Object.entries(bank.sections||{})){
-        if((section.options && !section.options.length) || (section.types && !section.types.length))delete bank.sections[sectionId];
-      }
-    }
-    pack.curriculum.chapterBanks=pack.curriculum.chapterBanks.filter(bank=>Object.keys(bank.sections||{}).length);
-    if(!pack.curriculum.chapterBanks.length)delete pack.curriculum.chapterBanks;
-  }
-  if(pack.curriculum.chapterBanks?.length)pack.version=2;
+function sanitiseForExport(pack){
   const caseIndex=new Map(pack.cases.map(row=>[row.id,new Set(row.images.map(image=>image.id))]));
   for(const item of pack.cases){
-    const referenced=new Set([...(item.annotations||[]).map(row=>row.itemId),...(item.structured?.observations||[]).map(row=>row.itemId)]);
-    const types=new Map((pack.curriculum.chapterBanks?.find(bank=>bank.chapterId===item.chapterId)?.sections?.findings?.types||[]).map(type=>[type.id,type]));
+    const referenced=new Set((item.annotations||[]).map(row=>row.itemId));
     for(const section of item.sections){
       section.items=section.items.filter(row=>row.text.trim() || referenced.has(row.id));
-      for(const row of section.items)if(!row.text.trim() && section.id==='findings'){
-        const type=types.get(item.structured?.observations?.find(observation=>observation.itemId===row.id)?.typeId);
-        row.text=type?.label || 'Observație';
-      }
       section.status=section.items.length?'present':'missing';
     }
     const itemIds=new Set(item.sections.flatMap(section=>section.items.map(row=>row.id)));
     item.annotations=(item.annotations||[]).filter(row=>itemIds.has(row.itemId));
-    if(item.structured){
-      item.structured.observations=(item.structured.observations||[]).filter(row=>itemIds.has(row.itemId));
-      for(const sectionId of ['examination','projection','differentials','investigations']){
-        const choices=new Set((pack.curriculum.chapterBanks?.find(bank=>bank.chapterId===item.chapterId)?.sections?.[sectionId]?.options||[]).map(option=>option.id));
-        item.structured.choices={...(item.structured.choices||{}),[sectionId]:(item.structured.choices?.[sectionId]||[]).filter(id=>choices.has(id))};
-      }
-    }
     const comparisons=(item.comparisons||[]).filter(row=>caseIndex.get(row.caseId)?.has(row.imageId));
     if(pack.version===2 || comparisons.length)item.comparisons=comparisons;else delete item.comparisons;
     const differentials=item.sections.find(section=>section.id==='differentials');
     for(const row of differentials?.items||[])if(row.targetCaseId && (!caseIndex.has(row.targetCaseId)||row.targetCaseId===item.id))delete row.targetCaseId;
     item.completeness=item.sections.every(section=>section.items.length)?'full':item.sections.filter(section=>section.items.length).every(section=>section.id==='diagnosis')?'diagnosis-only':'partial';
-    if(item.structured||item.comparisons?.length||item.images.some(image=>image.role==='comparison')||item.annotations.some(row=>row.style||row.shape==='polyline'))pack.version=2;
+    if(item.comparisons?.length || item.images.some(image=>image.role==='comparison') ||
+      item.annotations.some(row=>row.style || row.shape==='polyline') || differentials?.items.some(row=>row.targetCaseId))pack.version=2;
   }
 }
 
-async function importDraft(file){
-  requireThat(file.size<=LIMITS.archive,'Pachetul depășește 32 MiB.');if(draft)await saveNow();
-  status('Se verifică arhiva…');const {files}=await archiveJob('read',{file}),prepared=await validateFiles(files);
+function archiveJson(data){
+  requireThat(data.byteLength<=LIMITS.json,'Fișierul JSON depășește limita de 3 MiB.');
+  return parseJSON(new TextDecoder('utf-8',{fatal:true}).decode(data));
+}
+
+async function openImportedDraft(prepared,{id=prepared.pack.id,source}={}){
   const use=async()=>{
-    openWorkspace({pack:prepared.pack,bank:prepared.bank||{format:'radiology-question-bank',version:1,packId:prepared.pack.id,revision:prepared.pack.revision,items:[]},files:new Map(prepared.blobs.map(f=>[f.path,f.blob]))});
+    if(draft)await saveNow();
+    openWorkspace(projectFromRecord({id,source,pack:prepared.pack,files:prepared.blobs}));
     await saveNow();render();toast('Pachet deschis în Studio.');
   };
-  if(drafts.some(row=>row.id===prepared.pack.id))modal('Înlocuiești proiectul local?',el('p',{class:'modal-body'},'Există deja o schiță cu același identificator. Exportă schița curentă înainte, dacă vrei să păstrezi ambele versiuni.'),[button('Renunță',()=>document.getElementById('modal').close(),'button secondary'),button('Înlocuiește',act(async()=>{document.getElementById('modal').close();await use();}))]);else await use();
+  if(!drafts.some(row=>row.id===id)){await use();return;}
+  const dialog=modal('Înlocuiești proiectul local?',el('p',{class:'modal-body'},
+    'Există deja o schiță cu același identificator. Exportă schița curentă înainte, dacă vrei să păstrezi ambele versiuni.'),[
+    button('Renunță',()=>dialog.close(),'button secondary'),
+    button('Înlocuiește',act(async()=>{dialog.close();await use();})),
+  ]);
+}
+
+async function openBackupPack(entry){
+  const prepared=await validateFiles(entry.files);
+  requireThat(prepared.pack.id===entry.packId && prepared.pack.revision===entry.revision,
+    'Identificare de pachet contradictorie în backup.');
+  const id=entry.id===entry.packId?entry.packId:`~backup:${crypto.randomUUID()}`;
+  const source=entry.id===coursePackId(entry.packId)?'backup-course':'backup-personal';
+  await openImportedDraft(prepared,{id,source});
+}
+
+function backupPackTitle(entry){
+  try{
+    const {title}=archiveJson(entry.files.get('pack.json')) ?? {};
+    if(typeof title==='string'&&title.trim()&&title.length<=200)return title;
+  }catch{}
+  return entry.packId;
+}
+
+async function importDraft(file){
+  requireThat(file.size<=LIMITS.archive,'Arhiva depășește limita de 32 MiB.');
+  if(draft)await saveNow();
+  status('Se verifică arhiva.');
+  try{
+    const result=await archiveJob('read',{file}),files=new Map(result.files.map(({name,data})=>[name,data]));
+    if(!files.has('backup.json')){
+      await openImportedDraft(await validateFiles(files));return;
+    }
+    const entries=studyBackupPacks(archiveJson(files.get('backup.json')),files);
+    requireThat(entries.length,'Copia de siguranță conține doar progres. Deschide un ZIP care include materiale.');
+    if(entries.length===1){await openBackupPack(entries[0]);return;}
+    chooseBackupPack(entries.map(entry=>({entry,title:backupPackTitle(entry),
+      official:entry.id===coursePackId(entry.packId)})),act(openBackupPack));
+  }finally{status('Salvat local');}
 }
 
 async function exportDraft(){
-  requireThat(draft,'Nu există un pachet deschis.');await saveNow();sanitiseForExport();
-  const {pack}=validatePack(draft.pack);
-  const bank=validateQuestions({...draft.bank,revision:pack.revision},pack),used=new Set(pack.cases.flatMap(item=>item.images.map(image=>image.path)));
-  const files=[{name:'pack.json',data:JSON.stringify(pack,null,2)}];if(bank.items.length)files.push({name:'questions.json',data:JSON.stringify(bank,null,2)});
-  for(const path of used){requireThat(draft.files.has(path),`Imagine lipsă: ${path}`);files.push({name:path,data:draft.files.get(path)});}
+  requireThat(draft,'Nu există un pachet deschis.');await saveNow();
+  const packSnapshot=structuredClone(draft.pack),assets=draft.files;
+  sanitiseForExport(packSnapshot);
+  const {pack}=validatePack(packSnapshot);
+  const used=new Set(pack.cases.flatMap(item=>item.images.map(image=>image.path)));
+  const files=[{name:'pack.json',data:JSON.stringify(pack,null,2)}];
+  for(const path of used){requireThat(assets.has(path),`Imagine lipsă: ${path}`);files.push({name:path,data:assets.get(path)});}
   // Validate exactly the data which will be exported, including hashes and links.
   const check=await validateFiles(new Map(await Promise.all(files.map(async f=>[f.name,typeof f.data==='string'?new TextEncoder().encode(f.data):new Uint8Array(await f.data.arrayBuffer())]))));
-  modal('Pachet valid pentru Study',el('div',{class:'studio-validate'},`${check.pack.cases.length} cazuri · ${check.pack.diagnoses.length} diagnostice · ${bank.items.length} grile\n${check.pack.cases.reduce((n,c)=>n+c.annotations.length,0)} repere vizuale\n\nImaginile și referințele au fost verificate. Exportul nu include progresul niciunui student.`),[
+  modal('Pachet valid pentru Study',el('div',{class:'studio-validate'},`${check.pack.cases.length} cazuri · ${check.pack.diagnoses.length} diagnostice\n${check.pack.cases.reduce((n,c)=>n+c.annotations.length,0)} repere vizuale\n\nImaginile și referințele au fost verificate. Exportul nu include progresul niciunui student.`),[
     button('Înapoi',()=>document.getElementById('modal').close(),'button secondary'),button('Descarcă ZIP',act(async()=>{
       status('Se exportă…');const result=await archiveJob('write',{files});const url=URL.createObjectURL(result.blob),a=el('a',{href:url,download:`${pack.id}-${pack.revision}.study.zip`});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);document.getElementById('modal').close();status('Salvat local');toast('Exportul pachetului a fost pornit.');
     })),
@@ -677,9 +1119,14 @@ async function exportDraft(){
 async function boot(){
   requireThat(globalThis.indexedDB,'Deschide Studio într-un browser obișnuit, cu stocare locală disponibilă.');
   const request=indexedDB.open('radia-studio-v1',1);request.onupgradeneeded=()=>{request.result.createObjectStore('drafts',{keyPath:'id'});request.result.createObjectStore('meta');};db=await req(request);db.onversionchange=()=>db.close();
-  const records=await req(db.transaction('drafts').objectStore('drafts').getAll());drafts=records.map(row=>({id:row.id,title:row.pack.title}));const id=await req(db.transaction('meta').objectStore('meta').get('activeId'));
+  const [records,id,installed]=await Promise.all([
+    req(db.transaction('drafts').objectStore('drafts').getAll()),
+    req(db.transaction('meta').objectStore('meta').get('activeId')),
+    storedOfficialPack(),
+  ]);
+  drafts=records.map(draftSummary);officialPack=installed;
   const saved=records.find(row=>row.id===id)||records.reduce((latest,row)=>!latest||row.updatedAt>latest.updatedAt?row:latest,null);
-  if(saved)draft={pack:saved.pack,bank:saved.bank,files:new Map(saved.files.map(f=>[f.path,f.blob]))};
+  if(saved)draft=projectFromRecord(saved);
   render();
   if('serviceWorker' in navigator && isSecureContext){
     const hadController=Boolean(navigator.serviceWorker.controller);
@@ -692,7 +1139,7 @@ async function boot(){
   }
 }
 document.getElementById('open-pack').addEventListener('change',act(async event=>{const file=event.target.files[0];event.target.value='';if(file)await importDraft(file);}));
-document.getElementById('add-image').addEventListener('change',act(async event=>{const file=event.target.files[0];event.target.value='';if(file)await addImage(file);}));
+document.getElementById('add-image').addEventListener('change',act(async event=>{const file=event.target.files[0];event.target.value='';if(file)await addImage(file);else pendingChapterId=null;}));
 document.getElementById('add-case-image').addEventListener('change',act(async event=>{const file=event.target.files[0],upload=pendingUpload;event.target.value='';pendingUpload=null;if(file&&upload)await addCaseImage(file,upload);}));
 document.getElementById('notice').classList.add('studio-toast');
 boot().catch(error=>{document.getElementById('studio').replaceChildren(el('main',{class:'studio-empty'},el('h1',{},'Studio nu poate deschide stocarea.'),el('p',{},error.message),button('Încearcă din nou',()=>location.reload())));});

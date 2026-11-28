@@ -1,101 +1,106 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {interpretationExercise,regionsExercise,matchingExercise,availableExercises,gradeMatching,
-  recordSelfAssessment,advanceSession,finishSessionEarly,selfAssessmentItems,EXERCISE_LABELS} from '../dist/js/exercises.js';
-import {questionSignature} from '../dist/js/core.js';
+import { advanceSession, assessmentMean, availableExercises, canonicalDiagnosisLabels,
+  finishSessionEarly, interpretationExercise, receivedAnswers, recordSelfAssessment,
+  selfAssessmentItems, sessionAnswer, validNoteScore } from '../dist/js/exercises.js';
+import { questionSignature, availableQuestions, progressKey } from '../dist/js/core.js';
+import { validateLearning } from '../dist/js/storage.js';
 
-const caseData={id:'p001',chapterId:'respiratory',diagnosisIds:['d1'],
-  sections:[
-    {id:'examination',items:[{id:'p001-examination-1',text:'Rx torace'}]},
-    {id:'projection',items:[{id:'p001-projection-1',text:'PA'}]},
-    {id:'findings',items:[{id:'f1',text:'Opacitate'},{id:'f2',text:'Distrucție'},{id:'f3',text:'Retracție'}]},
-    {id:'diagnosis',items:[{id:'dx1',text:'Diagnostic canonic - alias'}]},
-    {id:'differentials',items:[]},
-    {id:'investigations',items:[]},
+const sampleCase = {
+  id: 'p001', chapterId: 'respiratory', diagnosisIds: ['d1'],
+  sections: [
+    { id: 'examination', items: [{ id: 'exam-1', text: 'Rx torace' }] },
+    { id: 'projection', items: [{ id: 'projection-1', text: 'PA' }] },
+    { id: 'findings', items: [{ id: 'findings-1', text: 'Opacitate' }, { id: 'findings-2', text: '  ' }] },
+    { id: 'diagnosis', items: [{ id: 'diagnosis-1', text: 'Diagnostic din notițe' }] },
+    { id: 'differentials', items: [{ id: 'differential-1', text: 'Diagnostic diferențial' }] },
+    { id: 'investigations', items: [{ id: 'investigations-1', text: 'CT' }] },
   ],
-  annotations:[
-    {id:'a1',imageId:'primary',itemId:'f1',shape:'ellipse'},
-    {id:'a2',imageId:'primary',itemId:'f2',shape:'ellipse'},
-    {id:'a3',imageId:'primary',itemId:'f3',shape:'ellipse'},
-  ]};
-const record={pack:{id:'pack',diagnoses:[{id:'d1',label:'Diagnostic canonic',aliases:['alias']}],cases:[caseData]}};
-const pack={cases:[caseData],curriculum:{chapters:[{id:'respiratory',label:'Respirator'}],scopes:[{id:'all',chapterIds:['respiratory']}]}};
+};
 
-test('full interpretation includes only present sections and excludes diagnosis-only cases',()=>{
-  const exercise=interpretationExercise(caseData);
-  assert.deepEqual(exercise.sections.map(section=>section.id),['examination','projection','findings','diagnosis']);
-  assert(!exercise.sections.some(section=>section.id==='differentials'),'empty sections must not be assessed');
-  assert.equal(interpretationExercise({...caseData,sections:[{id:'diagnosis',items:[{id:'dx',text:'X'}]}]}),null);
-  assert.equal(interpretationExercise({...caseData,sections:[]}),null);
+const pack = {
+  id: 'test.pack',
+  diagnoses: [{ id: 'd1', label: 'Diagnostic canonic' }],
+  cases: [sampleCase],
+};
+
+test('full interpretation scores every nonblank source note', () => {
+  const q = interpretationExercise(sampleCase);
+  const items = selfAssessmentItems(sampleCase);
+
+  assert.deepEqual(q.sections.map(section => section.id),
+    ['examination', 'projection', 'findings', 'diagnosis', 'differentials', 'investigations']);
+  assert.deepEqual(items.map(item => item.id), q.itemIds);
+  assert.equal(items.find(item => item.sectionId === 'diagnosis').text, 'Diagnostic din notițe');
+  assert.ok(!q.itemIds.includes('findings-2'));
+  assert.ok(interpretationExercise({ ...sampleCase, sections: [sampleCase.sections[3]] }));
+  assert.equal(interpretationExercise({ ...sampleCase, sections: [] }), null);
 });
 
-test('self-assessment uses the canonical diagnosis and not the raw alias text',()=>{
-  const exercise=interpretationExercise(caseData),items=selfAssessmentItems(record,exercise);
-  assert(items.some(item=>item.id==='diagnosis:d1'&&item.text==='Diagnostic canonic'));
-  assert(!items.some(item=>item.text.includes('alias')),'raw diagnosis text must not be the answer');
-  assert(items.some(item=>item.id==='p001-examination-1'));
+test('exercise selection is limited to diagnosis and full interpretation within the chosen chapters', () => {
+  const noCatalogue = { ...sampleCase, id: 'p002', diagnosisIds: [], chapterId: 'other' };
+  const noDiagnosis = { ...noCatalogue, id: 'p003', sections: sampleCase.sections.slice(0, 3) };
+  const oldPack = { ...pack, cases: [sampleCase, noCatalogue, noDiagnosis] };
+  const pools = availableExercises(oldPack);
+  assert.deepEqual(Object.keys(pools), ['catalogue', 'interpretation']);
+  assert.deepEqual(pools.catalogue.map(q => q.caseId), ['p001', 'p002']);
+  assert.deepEqual(pools.interpretation.map(q => q.caseId), ['p001', 'p002', 'p003']);
+  assert.deepEqual(availableExercises(oldPack, { chapterIds: ['other'] }).catalogue.map(q => q.caseId), ['p002']);
+  assert.deepEqual(canonicalDiagnosisLabels({ pack: oldPack }, sampleCase), ['Diagnostic canonic']);
+
+  const historical = availableQuestions(oldPack, null, { kind: 'catalogue' })[0];
+  assert.equal(questionSignature(pools.catalogue[0]), questionSignature(historical));
 });
 
-test('guided regions use every annotation linked to a finding and require one-to-one links',()=>{
-  const exercise=regionsExercise(caseData);
-  assert.deepEqual(exercise.regions.map(row=>row.itemId),['f1','f2','f3']);
-  assert.deepEqual(exercise.regions.map(row=>row.annotationId),['a1','a2','a3']);
-  const duplicate={...caseData,annotations:[...caseData.annotations,{id:'a5',imageId:'primary',itemId:'f1',shape:'ellipse'}]};
-  assert.equal(regionsExercise(duplicate),null);
-  assert.equal(regionsExercise({...caseData,annotations:[]}),null);
+test('numeric assessments preserve zero, calculate a mean and schedule the next review', () => {
+  const scores = [{ id: 'note-a', score: 0 }, { id: 'note-b', score: 10 }];
+  const first = recordSelfAssessment(null, scores, 1000);
+  assert.equal(first.attempts, 1);
+  assert.equal(first.lastCorrect, false);
+  assert.equal(first.identified, 1);
+  assert.equal(first.total, 2);
+  assert.deepEqual(first.scores, scores);
+  assert.equal(assessmentMean(first.scores), 5);
+  assert.equal(assessmentMean([{ id: 'note-a', score: 0 }]), 0);
+  assert.equal(assessmentMean(), null);
+  assert.ok(validNoteScore(0));
+  assert.ok(validNoteScore(10));
+  for (const invalid of [-1, 11, '', '0', 2.5, null]) assert.equal(validNoteScore(invalid), false);
+
+  const next = recordSelfAssessment(first, scores.map(row => ({ ...row, score: 10 })), 2000);
+  assert.equal(next.attempts, 2);
+  assert.equal(next.correct, 1);
+  assert.equal(next.lastCorrect, true);
 });
 
-test('matching requires three annotated findings and grades exact mappings',()=>{
-  const exercise=matchingExercise(caseData,()=>.5);
-  assert.equal(exercise.pairs.length,3);
-  assert.equal(exercise.options.length,3);
-  assert(gradeMatching(exercise.correctMapping,exercise.correctMapping));
-  const wrong={...exercise.correctMapping};wrong[exercise.pairs[0].regionId]=exercise.options.find(option=>option.id!==wrong[exercise.pairs[0].regionId]).id;
-  assert(!gradeMatching(wrong,exercise.correctMapping));
-  assert(!gradeMatching({},exercise.correctMapping));
-  const two={...caseData,annotations:caseData.annotations.filter(row=>row.itemId!=='f3')};
-  assert.equal(matchingExercise(two),null);
+test('learning backup validates and restores each note score and still reads legacy assessments', () => {
+  const q = interpretationExercise(sampleCase);
+  const key = progressKey(pack.id, q.id, q.kind);
+  const scores = selfAssessmentItems(sampleCase).map((row, index) => ({ id: row.id, score: index ? 10 : 0 }));
+  const record = { ...recordSelfAssessment(null, scores, 1000), signature: questionSignature(q) };
+  const backup = { format: 'radiology-learning-backup', version: 1, createdAt: 1000, packs: [],
+    selfAssessments: { [key]: record } };
+  assert.deepEqual(validateLearning(JSON.parse(JSON.stringify(backup))).selfAssessments[key].scores, scores);
+  const { scores: priorScores, ...legacy } = record;
+  assert.deepEqual(validateLearning({ ...backup, selfAssessments: { [key]: legacy } }).selfAssessments[key], legacy);
+  for (const invalid of [[], [...scores.slice(0, -1), { ...scores[0] }],
+    scores.map(row => ({ ...row, score: 11 })), scores.map(row => ({ ...row, score: String(row.score) }))]) {
+    assert.throws(() => validateLearning({ ...backup, selfAssessments: { [key]: { ...record, scores: invalid } } }),
+      /Note de autoevaluare invalide/);
+  }
 });
 
-test('available exercise counts follow chapters and keep short questions separate',()=>{
-  const bank={items:[{id:'q1',caseId:'p001',kind:'mcq',sectionId:'diagnosis',prompt:'Q',options:[{id:'o1',label:'A'},{id:'o2',label:'B'}],correctOptionIds:['o1']}]};
-  const pools=availableExercises(pack,bank,{chapterIds:['respiratory']});
-  assert.equal(pools.interpretation.length,1);
-  assert.equal(pools.regions.length,1);
-  assert.equal(pools.matching.length,1);
-  assert.equal(pools.short.length,1);
-  assert.equal(availableExercises(pack,bank,{chapterIds:['other']}).short.length,0);
-});
+test('session can hold a revealed response before scoring and save an earlier result after submission', () => {
+  const session = { version: 2, index: 0, finished: false, questions: [{ id: 'a' }, { id: 'b' }], answers: [] };
+  const draft = sessionAnswer(session, { text: 'Pneumonie' });
+  assert.equal(draft.index, 0);
+  assert.equal(draft.answers[0].correct, undefined);
 
-test('signatures stay stable for old questions and ignore shuffled option order',()=>{
-  const old={kind:'mcq',sectionId:'diagnosis',prompt:'P',correctOptionIds:['b','a'],options:[{id:'b',label:'B'},{id:'a',label:'A'}]};
-  assert.equal(questionSignature(old),JSON.stringify(['mcq','diagnosis','P',['a','b'],[['a','A'],['b','B']]]));
-  const exercise=interpretationExercise(caseData);
-  assert.equal(questionSignature(exercise),questionSignature({...exercise,itemIds:[...exercise.itemIds].reverse()}));
-  const matching=matchingExercise(caseData,()=>.5);
-  assert.equal(questionSignature(matching),questionSignature({...matching,options:[...matching.options].reverse()}));
-});
-
-test('self-assessment schedules a review without inventing accuracy',()=>{
-  const first=recordSelfAssessment(null,{identified:2,total:3},1000);
-  assert.equal(first.attempts,1);assert.equal(first.correct,0);assert.equal(first.lastCorrect,false);
-  assert.equal(first.identified,2);assert.equal(first.total,3);assert.equal(first.selfAssessed,true);
-  const complete=recordSelfAssessment(first,{identified:3,total:3},2000);
-  assert.equal(complete.attempts,2);assert.equal(complete.correct,1);assert.equal(complete.lastCorrect,true);
-});
-
-test('session transitions advance once and early finish keeps received answers',()=>{
-  const session={version:1,index:0,finished:false,questions:[{id:'a'},{id:'b'}],answers:[]};
-  const first=advanceSession(session,{selectedIds:['x'],correct:true},10);
-  assert.equal(first.index,1);assert.equal(first.finished,false);assert.equal(first.answers[0].correct,true);
-  const last=advanceSession(first,{skipped:true},20);
-  assert.equal(last.finished,true);assert.equal(last.finishedAt,20);assert.equal(last.answers[1].skipped,true);
-  const ended=finishSessionEarly(session,30);
-  assert.equal(ended.finished,true);assert.equal(ended.finishedEarly,true);assert.equal(ended.answers.length,0);
-});
-
-test('exercise labels are learner-facing, not internal kinds',()=>{
-  assert.equal(EXERCISE_LABELS.interpretation,'Interpretare completă');
-  assert.equal(EXERCISE_LABELS.matching,'Potrivire');
-  assert.equal(EXERCISE_LABELS.catalogue,'Alegere din listă');
+  const first = advanceSession(draft, { ...draft.answers[0], correct: true }, 10);
+  const last = advanceSession(first, { skipped: true }, 20);
+  assert.equal(first.index, 1);
+  assert.equal(last.finishedAt, 20);
+  assert.equal(receivedAnswers(last).length, 1);
+  assert.equal(finishSessionEarly(draft).answers[0].text, 'Pneumonie');
+  assert.equal(sessionAnswer(last, { text: 'Pneumonie', correct: false }, 0).answers[0].correct, false);
 });
