@@ -155,7 +155,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     }catch{root.classList.toggle('viewer-expanded');}
   },'viewer-tool',{'aria-label':'Radiografie pe tot ecranul'});
   const root=el('section',{class:compact?'viewer viewer-compact':'viewer','aria-label':`Vizualizator radiografie: ${caseData.title}`},
-    compact?null:el('div',{class:'viewer-top'},el('span',{class:'film-label'},'RADIOGRAFIE'),el('span',{class:'film-index'},exercise?caseData.title:caseData.source?.page?`Sursa · p. ${caseData.source.page}`:caseData.title)),
+    compact?null:el('div',{class:'viewer-top'},el('span',{class:'film-label'},'RADIOGRAFIE'),el('span',{class:'film-index'},caseData.title)),
     stageFrame,
     el('div',{class:'viewer-controls'},
       compact?null:el('div',{class:'mode-controls',role:'group','aria-label':'Mod de afișare'},fitButton,fillButton),

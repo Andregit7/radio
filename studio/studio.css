@@ -20,7 +20,13 @@
 .studio-observation-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px;padding:6px;border:1px solid transparent;border-radius:8px}
 .studio-observation-fields{grid-column:1;min-width:0}
 .studio-observation-controls{grid-column:1/-1;grid-row:2}
-.studio-remove-observation{grid-column:2;grid-row:1}
+.studio-observation-tools{grid-column:2;grid-row:1;display:flex;flex-direction:column;align-items:center;gap:2px}
+.studio-drag-observation{cursor:grab;touch-action:none;color:var(--muted)}
+.studio-drag-observation:hover{color:var(--teal)}
+.studio-drag-observation:active{cursor:grabbing}
+.studio-observation-entry.is-dragging{background:var(--mint);border-color:var(--selected-line);opacity:.9}
+.studio-observation-entry.is-dragging .studio-drag-observation{cursor:grabbing;color:var(--teal);background:var(--mint)}
+.studio-form-section.is-reordering{user-select:none}
 .studio-preview-dialog{max-width:1200px;max-height:calc(100dvh - 32px)}
 .studio-preview-dialog .image-stage{height:min(53dvh,620px)}
 @media(max-width:1060px),(max-height:620px){

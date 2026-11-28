@@ -8,8 +8,7 @@
 }
 
 .studio-workbench .chip,
-.studio-comparison-dialog .chip,
-.studio-coordinate-controls .studio-control {
+.studio-comparison-dialog .chip {
   min-height: 30px;
   padding: 4px 8px;
 }
@@ -400,9 +399,7 @@
 .studio-comparison-entries { display: grid; gap: 4px; max-height: 220px; overflow: auto; }
 .studio-comparison-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px; align-items: center; }
 .studio-comparison-entry span { overflow-wrap: anywhere; }
-.studio-compare-fields,
-.studio-coordinate-controls { display: grid; gap: 7px; margin-top: 8px; }
-.studio-coordinate-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.studio-compare-fields { display: grid; gap: 7px; margin-top: 8px; }
 .studio-compare-fields .studio-control { width: 100%; }
 
 @media (max-width: 1060px) {

@@ -1,7 +1,7 @@
 {
   "app": "radioeasy-study",
   "version": "0.5.1",
-  "buildId": "f17a4faf784f",
+  "buildId": "347ac2fc51c4",
   "files": [
     {
       "path": ".nojekyll",
@@ -45,8 +45,8 @@
     },
     {
       "path": "js/app.js",
-      "bytes": 70901,
-      "sha256": "9414b31514e507df3649f92877fcebd5ae9a9ed12e045d6931afcf83c38ab5b0"
+      "bytes": 77139,
+      "sha256": "03dfa797dd5f4ae097c9b5c20f00440fb16c8035236254d21622ca4cfde21565"
     },
     {
       "path": "js/appearance.js",
@@ -84,9 +84,14 @@
       "sha256": "d3869aed67d89b0743d5bbb3ee800298c84a1d6cc823587f4e4b82531a5ae2d0"
     },
     {
+      "path": "js/default-pack.js",
+      "bytes": 4119,
+      "sha256": "7d5bab98472e5aa2ca5283bc96e5fc3fdc7e0b79f59c1df01cdf34262f06cc92"
+    },
+    {
       "path": "js/dom.js",
-      "bytes": 6627,
-      "sha256": "3dbc2959a574276a830eae1054b9b66aefe523d3df34919208e7668bdf65a02e"
+      "bytes": 6712,
+      "sha256": "ffa86fc4d1503d0a8a8fee564fa4c49eb9db5a184ff8193075bd8d7bbcb2e78b"
     },
     {
       "path": "js/exercises.js",
@@ -105,8 +110,8 @@
     },
     {
       "path": "js/storage.js",
-      "bytes": 10315,
-      "sha256": "57fd165a71c909e62d3ffe8188e21236e9ce3d8b82d5fd9fbd5e0ddf2d75d587"
+      "bytes": 10999,
+      "sha256": "7eb86d549acc08d86ddad6cdba9934a7af4f0a13ee52c77e5f36b0e695efdf26"
     },
     {
       "path": "js/structured.js",
@@ -115,8 +120,8 @@
     },
     {
       "path": "js/viewer.js",
-      "bytes": 18186,
-      "sha256": "8d69d9dc97a0a1e1e494213317f546311d2b2d56aefdc9563bb22d4a0c459175"
+      "bytes": 18102,
+      "sha256": "68b65ac2d3e7c54bf929ae258c632a846e31c10addb18e07eb74ca0c0f524fa5"
     },
     {
       "path": "js/zip.js",
@@ -130,14 +135,14 @@
     },
     {
       "path": "styles.css",
-      "bytes": 75234,
-      "sha256": "eccfb657b3999879fc91763e94d0fe556559ac30c61406aaab9dceffd5e27bee"
+      "bytes": 76179,
+      "sha256": "72a0e010b8976d8d26d6645bd20a8071d3efc324093169e699c53e220c3b72a1"
     },
     {
       "path": "sw.js",
-      "bytes": 1845,
-      "sha256": "cddedf8ef9fa85ae6a249db36d4feac9b9f80f42a14c27ac10663dde5215039e"
+      "bytes": 1868,
+      "sha256": "b0094c0b4d3791d5bab04838f99f0466b6375e8ea0c8ff47afe8187718a977c6"
     }
   ],
-  "totalBytes": 296757
+  "totalBytes": 308767
 }

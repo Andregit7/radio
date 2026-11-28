@@ -156,13 +156,19 @@ async function saveNow(){
   tx.objectStore('meta').put(pack.id,'activeId');await done;
   drafts=drafts.filter(row=>row.id!==entry.id);drafts.push(entry);if(generation===saveGeneration)status('Salvat local');
 }
-let pendingFocus=null;
+let pendingFocus=null,pendingObservationFocus=null;
 const focusField=id=>{pendingFocus=id;};
 function applyPendingFocus(){
-  if(!pendingFocus)return;
-  const node=document.querySelector(`[data-field-id="${pendingFocus}"]`);
-  pendingFocus=null;
-  if(node){node.focus();node.select();}
+  if(pendingFocus){
+    const node=document.querySelector(`[data-field-id="${pendingFocus}"]`);
+    pendingFocus=null;
+    if(node){node.focus();node.select();}
+  }
+  if(pendingObservationFocus){
+    const node=document.querySelector(`[data-observation-id="${pendingObservationFocus}"] .studio-drag-observation`);
+    pendingObservationFocus=null;
+    node?.focus();
+  }
 }
 function syncChapterLabel(id,label){
   for(const node of document.querySelectorAll(`[data-chapter-label="${id}"]`))node.textContent=label||'Capitol fără nume';
@@ -535,18 +541,85 @@ function renderCaseNotes(item,{observationControls,removeObservation}){
       group.append(el('div',{class:'studio-item studio-observation-entry','data-observation-id':entry.id},
         el('div',{class:'studio-observation-fields'},input,toolsRow),
         observationControls(entry),
-        button(icon('close',13),()=>{
-          changeCase(c=>{
-            section.items=section.items.filter(p=>p.id!==entry.id);
-            c.annotations=c.annotations.filter(row=>row.itemId!==entry.id);
-          });
-          removeObservation(entry.id);render();
-        },'icon-button studio-remove-observation',{'aria-label':'Șterge notița'})));
+        el('div',{class:'studio-observation-tools'},
+          button(icon('close',13),()=>{
+            changeCase(c=>{
+              section.items=section.items.filter(p=>p.id!==entry.id);
+              c.annotations=c.annotations.filter(row=>row.itemId!==entry.id);
+            });
+            removeObservation(entry.id);render();
+          },'icon-button studio-remove-observation',{'aria-label':'Șterge notița'}),
+          button(icon('grip',14),()=>{},'icon-button studio-drag-observation',
+            {'aria-label':'Schimbă ordinea notiței în secțiune','title':'Ține apăsat și trage pentru a schimba ordinea în secțiune. Cu tastatura: săgețile sus și jos.'}))));
     }
-    group.append(button([icon('plus',13),'Adaugă notiță'],()=>{changeCase(()=>section.items.push({id:uid('point'),text:''}));render();},'button ghost'));notes.append(group);
+    group.append(button([icon('plus',13),'Adaugă notiță'],()=>{changeCase(()=>section.items.push({id:uid('point'),text:''}));render();},'button ghost'));
+    observationReorder(group,section);notes.append(group);
   }
   if(item.referenceText)notes.append(el('details',{class:'studio-source'},el('summary',{},'Transcrierea sursă păstrată'),item.referenceText));
   return notes;
+}
+
+function observationReorder(group,section){
+  const rows=()=>[...group.querySelectorAll('[data-observation-id]')];
+  const commit=()=>{
+    const rank=new Map(rows().map((node,index)=>[node.dataset.observationId,index]));
+    const ordered=[...section.items].sort((a,b)=>(rank.get(a.id) ?? rank.size)-(rank.get(b.id) ?? rank.size));
+    if(ordered.every((row,index)=>row===section.items[index]))return false;
+    changeCase(()=>{section.items=ordered;});
+    return true;
+  };
+  let drag=null;
+  const move=event=>{
+    if(!drag || event.pointerId!==drag.pointerId)return;
+    if(!drag.row.isConnected){finish(event);return;}
+    const scroller=group.closest('.studio-notes-body');
+    if(scroller){
+      const box=scroller.getBoundingClientRect();
+      if(event.clientY<box.top+28)scroller.scrollTop-=14;
+      else if(event.clientY>box.bottom-28)scroller.scrollTop+=14;
+    }
+    const others=rows().filter(node=>node!==drag.row);
+    if(!others.length)return;
+    const target=others.find(node=>{const box=node.getBoundingClientRect();return event.clientY<box.top+box.height/2;});
+    if(target)target.before(drag.row);
+    else others[others.length-1].after(drag.row);
+  };
+  const finish=event=>{
+    if(!drag || event.pointerId!==drag.pointerId)return;
+    const row=drag.row;
+    drag=null;
+    row.classList.remove('is-dragging');
+    group.classList.remove('is-reordering');
+    window.removeEventListener('pointermove',move);
+    window.removeEventListener('pointerup',finish);
+    window.removeEventListener('pointercancel',finish);
+    if(row.isConnected && commit())render();
+  };
+  group.addEventListener('pointerdown',event=>{
+    const handle=event.target.closest('.studio-drag-observation');
+    if(!handle || (event.pointerType!=='touch' && event.button!==0))return;
+    const row=handle.closest('[data-observation-id]');
+    if(!row || rows().length<2)return;
+    event.preventDefault();
+    drag={row,pointerId:event.pointerId};
+    row.classList.add('is-dragging');
+    group.classList.add('is-reordering');
+    window.addEventListener('pointermove',move);
+    window.addEventListener('pointerup',finish);
+    window.addEventListener('pointercancel',finish);
+  });
+  group.addEventListener('keydown',event=>{
+    const handle=event.target.closest('.studio-drag-observation');
+    if(!handle || !['ArrowUp','ArrowDown'].includes(event.key))return;
+    const row=handle.closest('[data-observation-id]');
+    const sibling=event.key==='ArrowUp'?row.previousElementSibling:row.nextElementSibling;
+    if(!sibling || !sibling.matches('[data-observation-id]'))return;
+    event.preventDefault();
+    if(event.key==='ArrowUp')sibling.before(row);else sibling.after(row);
+    const moved=commit();
+    pendingObservationFocus=moved?row.dataset.observationId:null;
+    if(moved)render();
+  });
 }
 
 function renderCatalogue(work){

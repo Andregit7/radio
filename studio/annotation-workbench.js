@@ -464,8 +464,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     }
     toolControls = el('div', { class: 'studio-edit-mode', role: 'group', 'aria-label': 'Mod de editare' },
       ...[['draw', 'Desenează'], ['select', 'Selectează']].map(([id, text]) => button(text, () => setTool(id), 'chip', { 'data-tool': id })));
-    const editOptions = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Instrument' }, toolControls, control('Formă', shapeControl),
-      button('Coordonate', openCoordinates, 'chip', { disabled: Boolean(state.pending) }));
+    const editOptions = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Instrument' }, toolControls, control('Formă', shapeControl));
     const images = el('div', { class: 'studio-ribbon-group', role: 'group', 'aria-label': 'Imagini' },
       button('Adaugă imagine', () => onUpload('primary'), 'chip'),
       onDeleteImage ? button([icon('trash', 14), 'Șterge imaginea'], () => onDeleteImage(state.imageId), 'chip studio-delete-mark') : null,
@@ -843,23 +842,6 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   function drawStyle(shape) {
     return { color: settings.color === 'auto' ? autoColour(item.annotations, state.imageId) : settings.color,
       pattern: CLOSED.has(shape) ? settings.pattern : 'none', width: settings.width, line: settings.line };
-  }
-
-  function openCoordinates() {
-    if (state.pending) return;
-    if (activeComparison()) setComparison(null);
-    const values = [['X', '.40'], ['Y', '.40'], ['Lățime', '.10'], ['Înălțime', '.10']].map(([label, value]) =>
-      [label, el('input', { type: 'number', class: 'studio-control', min: 0, max: 1, step: '.001', value })]);
-    const dialog = modal('Adaugă o elipsă prin coordonate', el('div', { class: 'studio-coordinate-controls' }, ...values.map(([label, input]) => control(label, input))),
-      [button('Adaugă elipsa', () => {
-        const [x, y, w, h] = values.map(([, input]) => input.valueAsNumber);
-        if (![x, y, w, h].every(number => Number.isFinite(number) && number >= 0) || !w || !h || x + w > 1 || y + h > 1) {
-          toast('Completează coordonate între 0 și 1. Elipsa trebuie să încapă în imagine.', true);
-          return;
-        }
-        dialog.close();
-        proposeMark({ shape: 'ellipse', ...draftGeometry('ellipse', [x, y], [x + w, y + h]) }, drawStyle('ellipse'));
-      })]);
   }
 
   function refreshImageSelect() {
