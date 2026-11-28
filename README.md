@@ -2,25 +2,24 @@
 
 [Open Study](https://andregit7.github.io/radio/) · [Open Pack Studio](https://andregit7.github.io/radio/studio/) · [Source code](https://github.com/Andregit7/radio)
 
-Two static web apps with no accounts, no backend and no AI services. The source is the code the browser runs.
+Two static web apps with no accounts, no backend and no fees. The source is the code the browser runs.
 
-**Study** is for students: pack import, atlas, chapter-bank structured interpretation, full interpretation across six sections, semiology with linked annotations, matching, short questions, written questions with author rubrics, comparison layers, differential previews, spaced review, exam simulation and backup.
+**Study** is for students: pack import, atlas, full interpretation across six sections, semiology with linked annotations, matching, short questions, comparison layers, differential previews, spaced review, exam simulation and backup.
 
-**Pack Studio** is the separate app for contributors: pack creation/import, editing cases and diagnoses, curriculum, chapter answer banks, structured observations and study notes, ellipses/rectangles/arrows/freehand marks with automatic or manual colors and fills, comparison layers, linked differentials, MCQs, written questions and validated export. Study never downloads the editing modules.
+**Pack Studio** is the separate app for contributors: pack creation/import, editing cases and diagnoses, curriculum, chapter diagnoses banks, ellipses/rectangles/arrows/freehand marks with automatic or manual colors and fills, comparison layers, linked differentials and validated export. Study never downloads the editing modules.
 
 The product UI is Romanian. Labels quoted in these docs keep their Romanian spelling, with an English gloss on first use.
 
 ## Exercises
 
-Study has five selectable methods:
+Study has two selectable evaluation methods:
 
-- **Structured interpretation** (`Interpretare structurată`) — the student chooses chapter-bank options and repeated observations, then the diagnosis. Guided review reveals one step at a time; exam simulation grades only after final submission. Exact ID sets and one-to-one observation matching are automatic.
 - **Full interpretation** (`Interpretare completă`) — empty fields for each section present in the source. The student's written answer is compared against the notes by ticking; there is no automatic grading of medical text. This legacy method remains for packs/cases without structured data.
+- **Short questions** (`Diagnostic`) — the diagnosis catalogue, authored MCQs and authored written questions with a rubric and self-check.
+
+Removed methods:
 - **Numbered regions** (`Regiuni numerotate`) — the regions annotated on the image are numbered, and the student writes what each one represents.
 - **Matching** (`Potrivire`) — the student pairs the descriptions from the notes with the numbered regions; the pairing is graded automatically.
-- **Short questions** (`Întrebări scurte`) — the diagnosis catalogue, authored MCQs and authored written questions with a rubric and self-check.
-
-Methods that rely on annotations appear for every case that has annotations linked to its findings; the regions are numbered in the observation order of the notes. Only one-to-one links between a region and an observation are accepted per case, so two marks pointing at the same observation disable the method for that case. Notes, comparison layers and rubric text never become automatic keys.
 
 ## Running locally
 
@@ -50,9 +49,7 @@ The private distribution includes `course-pack/radiografii-explicate.study.zip`.
 
 The pack counts are in `starter-pack/build-report.json`; regenerate them with `python tools/build_starter_pack.py`. The images are the exact JPEG streams from the PDF, with no additional recompression. The pack is version 2: it includes chapter banks, source-derived structured cases and an authored written question.
 
-A single orientation annotation demonstrates the text–image link on the first case, so the annotation-based methods can be tried there. `source-derived` MCQs, structured keys and written rubrics are not an independent medical validation.
-
-Some cases have only a diagnosis. Case p054 has no explicit positive diagnosis and remains available for study, without an automatic diagnosis question. Findings without explicit source support remain study notes rather than keys. The colloquium limits were not invented.
+A single orientation annotation demonstrates the text–image link on the first case, so the annotation-based methods can be tried there.
 
 The course-material extraction utilities are kept separate from the public code.
 
