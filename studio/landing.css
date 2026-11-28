@@ -46,6 +46,29 @@
   flex: none;
 }
 
+.studio-course-pack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 18px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.studio-course-pack h2 {
+  font-size: 15px;
+}
+
+.studio-course-pack p,
+.studio-workspace-source {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .studio-launch-current {
   min-width: 0;
   color: var(--muted);

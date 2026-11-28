@@ -1,8 +1,10 @@
 import { APP_VERSION, SECTION_LABELS, matches, progressKey, scheduleReview, bytesLabel,
   chooseQuestions, dateLabel, questionSignature, matchingProgress } from './core.js';
-import { LIMITS, parseJSON, requireThat, validateFiles, safePath } from './schema.js';
+import { LIMITS, parseJSON, requireThat, validateFiles, safePath, coursePackId, restoredPackId, isRestoredPackId,
+  studyBackupPacks } from './schema.js';
 import { openDatabase, listPacks, assetBlob, packAssets, getMeta, setMeta, setMetas, installPacks, removePack,
-  learningSnapshot, validateLearning, mergeLearning, restoreLearningFile, clearLearning } from './storage.js';
+  learningSnapshot, validateLearning, mergeLearning, restoreLearningFile, clearLearning,
+  copyLearningForPacks } from './storage.js';
 import { archiveJob } from './archive.js';
 import { el, button, link, badge, icon, toast, modal } from './dom.js';
 import { creditsButton } from './credits.js';
@@ -13,7 +15,8 @@ import { EXERCISE_LABELS, SECTION_PROMPTS, availableExercises, interpretationExe
   sessionAnswer, advanceSession, finishSessionEarly, receivedAnswers, selfAssessmentItems,
   canonicalDiagnosisLabels, validNoteScore } from './exercises.js';
 import { packWithoutAnswerBanks } from './pack-compat.js';
-import { defaultPackAction, downloadDefaultPack, fetchDefaultPackManifest, validateDefaultPackContents } from './default-pack.js';
+import { defaultPackAction, defaultPackBaseUrl, downloadDefaultPack, fetchDefaultPackManifest,
+  validateDefaultPackContents } from './default-pack.js';
 
 const state={packs:[],activeId:null,progress:{},selfAssessments:{},bookmarks:[],visited:[],session:null,starter:null,defaultPack:null,offlineReady:false,registration:null,prompt:null,route:'library',page:0,chapter:'all',query:'',onlyBookmarks:false,updateChecking:false,viewerMode:'fit'};
 const navPreferenceKey='radioeasy-study-nav-collapsed';
@@ -23,6 +26,9 @@ try{navPreference=localStorage.getItem(navPreferenceKey);}catch{}
 let cleanup=[],renderToken=0,defaultPackRequest=0,activeExport=false,installing=false,swReloading=false;
 const act=fn=>async event=>{try{return await fn(event);}catch(error){toast(friendlyError(error),true);}};
 const active=()=>state.packs.find(row=>row.id===state.activeId) || state.packs[0];
+const isCoursePack=record=>Boolean(record?.id.startsWith('~course:'));
+const courseRecord=manifest=>manifest?state.packs.find(row=>row.id===coursePackId(manifest.id)) ?? null:null;
+const originLabel=record=>isCoursePack(record)?'Pachet oficial':'Pachet personal';
 const visitKey=(record,item)=>`${record.id}|${item.id}`;
 function setViewerMode(mode){
   const value=mode==='fill'?'fill':'fit';if(state.viewerMode===value)return;
@@ -58,7 +64,7 @@ function shell(){
     try{localStorage.setItem(navPreferenceKey,navPreference);}catch{}
     updateDesktopMenu();
   },'icon-button sidebar-toggle',{'aria-controls':'study-sidebar-menu'});
-  const packSelect=state.packs.length>1?el('select',{class:'pack-select','aria-label':'Pachet activ',onchange:act(async event=>{state.activeId=event.target.value;state.page=0;state.chapter='all';state.query='';await setMeta('activeId',state.activeId);location.hash='library';await render();})},...state.packs.map(row=>el('option',{value:row.id,selected:row.id===record?.id},row.pack.title))):el('span',{class:'pack-select'},record?.pack.curriculum.title || 'Spațiul tău de studiu');
+  const packSelect=state.packs.length>1?el('select',{class:'pack-select','aria-label':'Pachet activ',onchange:act(async event=>{state.activeId=event.target.value;state.page=0;state.chapter='all';state.query='';await setMeta('activeId',state.activeId);location.hash='library';await render();})},...state.packs.map(row=>el('option',{value:row.id,selected:row.id===record?.id},`${originLabel(row)} · ${row.pack.title}${isCoursePack(row)?` ${row.pack.revision}`:''}`))):el('span',{class:'pack-select'},record?`${originLabel(record)} · ${record.pack.curriculum.title}`:'Spațiul tău de studiu');
   const side=el('aside',{class:'sidebar',id:'study-sidebar'},
     el('div',{class:'sidebar-head'},brand,desktopToggle),
     el('div',{class:'sidebar-menu',id:'study-sidebar-menu'},
@@ -115,7 +121,7 @@ async function render(){
 }
 
 function defaultPackOffer(){
-  const manifest=state.defaultPack,record=state.packs.find(row=>row.id===manifest?.id);
+  const manifest=state.defaultPack,record=courseRecord(manifest);
   const action=defaultPackAction(manifest,record);
   if(!action)return null;
   return {
@@ -141,7 +147,8 @@ function renderLibrary(main){
     main.append(el('section',{class:'panel privacy-panel'},el('h3',{},'Materialele rămân pe acest dispozitiv.'),el('p',{},'Aplicația citește fișierul ales local și nu îl trimite către un server.')));return;
   }
   if(offer)main.append(el('section',{class:'panel review-teaser'},el('div',{class:'round-icon'},icon('book',24)),
-    el('div',{},el('h3',{},offer.manifest.title),el('p',{},`Versiunea ${offer.manifest.revision} · ${offer.size}`)),offer.button));
+    el('div',{},el('h3',{},offer.manifest.title),el('p',{},`Versiunea ${offer.manifest.revision} · ${offer.size}`),
+      isCoursePack(record)?null:el('p',{},'Pachetul de curs se instalează separat, cu propriul progres. Pachetul personal rămâne activ până îl alegi pe cel de curs.')),offer.button));
   const pack=record.pack,learned=pack.cases.filter(item=>state.visited.includes(visitKey(record,item))).length;
   const { diagnoses, assessed } = progressData(record);
   const { attempts, correct, due } = progressTotals(diagnoses, assessed);
@@ -779,8 +786,11 @@ async function renderSettings(main,token){
     el('div',{class:'button-row'},button('Resetează progresul',()=>confirmResetLearning(),'button danger')));
   const packs=el('section',{class:'settings-card full'},el('h2',{},icon('book',19),'Materiale pe acest dispozitiv'));
   if(!state.packs.length)packs.append(el('p',{},'Niciun material importat încă.'));
-  for(const record of state.packs)packs.append(el('div',{class:'detail-row'},el('div',{},el('strong',{},record.pack.title),el('p',{class:'field-help'},`${record.pack.cases.length} cazuri`)),
-    el('div',{class:'button-row'},button('Salvează pachetul',act(()=>exportPack(record)),'button secondary'),button('Elimină',()=>confirmRemove(record),'button danger'))));
+  for(const record of state.packs)packs.append(el('div',{class:'detail-row'},el('div',{},el('strong',{},record.pack.title),
+    el('div',{class:'button-row pack-origin'},badge(originLabel(record),isCoursePack(record)?'green':''),el('span',{class:'field-help'},`versiunea ${record.pack.revision} · ${record.pack.cases.length} cazuri`)),
+    record.id===state.activeId?el('p',{class:'field-help'},'Pachet activ'):null),
+    el('div',{class:'button-row'},record.id!==state.activeId?button('Folosește',act(async()=>{state.activeId=record.id;await setMeta('activeId',record.id);state.page=0;state.chapter='all';state.query='';await render();}),'button ghost'):null,
+      button('Salvează pachetul',act(()=>exportPack(record)),'button secondary'),button('Elimină',()=>confirmRemove(record),'button danger'))));
   main.append(el('div',{class:'settings-grid'},backup,install,privacy,reset,packs));
 }
 
@@ -826,7 +836,7 @@ async function exportFull(){
   if(activeExport)return;activeExport=true;const job=jobDialog('Se pregătește copia completă','Materialele și progresul sunt citite local.');
   try{
     const snapshot=await learningSnapshot(state.packs),files=[];snapshot.packFolders=[];
-    for(const [i,record] of state.packs.entries()){const folder=`packs/${String(i).padStart(3,'0')}/`;snapshot.packFolders.push({folder,id:record.id,revision:record.pack.revision});files.push(...await filesForPack(record,{prefix:folder,preserveLegacy:true}));job.update((i+1)/state.packs.length*.2);}
+    for(const [i,record] of state.packs.entries()){const folder=`packs/${String(i).padStart(3,'0')}/`;snapshot.packFolders.push({folder,id:record.id,packId:record.pack.id,revision:record.pack.revision});files.push(...await filesForPack(record,{prefix:folder,preserveLegacy:true}));job.update((i+1)/state.packs.length*.2);}
     files.unshift({name:'backup.json',data:JSON.stringify(snapshot)});
     const result=await archiveJob('write',{files},p=>job.update(.2+p*.8,'Se scrie arhiva de backup…'),job.signal);
     job.finish();download(result.blob,`radioeasy-backup-complet-${new Date().toISOString().slice(0,10)}.zip`);await recordExport();
@@ -864,25 +874,46 @@ async function restoreBackup(file){
   try{
     const result=await archiveJob('read',{file},p=>job.update(p*.4),job.signal),files=new Map(result.files.map(f=>[f.name,f.data]));
     requireThat(files.has('backup.json'),'Acesta este un pachet de studiu. Folosește „Importă pachet” din Bibliotecă.');
-    const raw=parseJSON(new TextDecoder('utf-8',{fatal:true}).decode(files.get('backup.json'))),incoming=validateLearning(raw);
-    requireThat(Array.isArray(raw.packFolders) && raw.packFolders.length<=100,'Lista pachetelor din backup este invalidă.');
-    const prepared=[],used=new Set(['backup.json']),packIds=new Set(),folders=new Set();
-    for(const [i,entry] of raw.packFolders.entries()){
-      requireThat(typeof entry.folder==='string' && /^packs\/[0-9]{3}\/$/.test(entry.folder) && !folders.has(entry.folder),'Director de backup invalid.');folders.add(entry.folder);
-      const subset=new Map();for(const [name,data] of files)if(name.startsWith(entry.folder)){subset.set(name.slice(entry.folder.length),data);used.add(name);}
-      const candidate=await validateFiles(subset,p=>job.update(.4+(i+p)/Math.max(1,raw.packFolders.length)*.5));
-      requireThat(candidate.pack.id===entry.id && candidate.pack.revision===entry.revision && !packIds.has(entry.id),'Identificare de pachet contradictorie în backup.');packIds.add(entry.id);prepared.push(candidate);
+    const raw=parseJSON(new TextDecoder('utf-8',{fatal:true}).decode(files.get('backup.json')));
+    const incoming=validateLearning(raw),entries=studyBackupPacks(raw,files);
+    const taken=new Set((await listPacks()).map(row=>row.id)),prepared=[],aliases=new Map();
+    for(const [i,entry] of entries.entries()){
+      const candidate=await validateFiles(entry.files,p=>job.update(.4+(i+p)/Math.max(1,entries.length)*.5));
+      requireThat(candidate.pack.id===entry.packId && candidate.pack.revision===entry.revision,'Identificare de pachet contradictorie în backup.');
+      if(entry.id===entry.packId){
+        // A personal copy already installed under this portable ID keeps its own material and learning.
+        if(taken.has(entry.packId))continue;
+        taken.add(entry.packId);prepared.push(candidate);continue;
+      }
+      // A verified official installation is never replaced by the bytes inside a backup.
+      if(taken.has(coursePackId(entry.packId)))continue;
+      const wanted=entry.id===coursePackId(entry.packId)?1:Number(entry.id.slice(restoredPackId(entry.packId).length+1));
+      let slot=wanted>1?wanted:1;
+      while(taken.has(restoredPackId(entry.packId,slot)))slot++;
+      const localId=restoredPackId(entry.packId,slot);
+      taken.add(localId);aliases.set(entry.id,localId);prepared.push({...candidate,localId});
     }
-    requireThat(used.size===files.size,'Backupul conține fișiere nerecunoscute.');
-    const merged=await mergeLearning(incoming);job.update(.95,'Se salvează toate datele…');job.lock();await installPacks(prepared,merged);
-    state.packs=await listStudyPacks();await reloadLearning();if(!active())state.activeId=state.packs[0]?.id;state.session=null;await setMeta('session',null);
+    const merged=await mergeLearning(copyLearningForPacks(incoming,aliases));
+    job.update(.95,'Se salvează toate datele…');job.lock();await installPacks(prepared,merged);
+    state.packs=await listStudyPacks();await reloadLearning();
+    if(!active()){state.activeId=state.packs[0]?.id || null;await setMeta('activeId',state.activeId);}
+    state.session=null;await setMeta('session',null);
     job.finish();await render();toast('Materialele și progresul au fost restaurate.');
   }catch(error){job.finish();if(error.name!=='AbortError')throw error;}finally{installing=false;}
 }
 
 function confirmRemove(record){
   modal('Elimini materialul de pe acest dispozitiv?',el('p',{class:'modal-body'},`Imaginile și explicațiile din „${record.pack.title}” vor fi eliminate. Progresul și cazurile salvate rămân păstrate pentru o eventuală reimportare. Exportă pachetul sau o copie completă înainte, dacă nu ai altă copie.`),[
-    button('Renunță',()=>document.getElementById('modal').close(),'button secondary'),button('Elimină materialul',act(async()=>{await removePack(record);state.packs=await listStudyPacks();if(state.activeId===record.id)state.activeId=state.packs[0]?.id || null;if(state.session?.packId===record.id){state.session=null;await setMeta('session',null);}document.getElementById('modal').close();await render();toast('Material eliminat. Progresul a fost păstrat.');}),'button danger'),
+    button('Renunță',()=>document.getElementById('modal').close(),'button secondary'),button('Elimină materialul',act(async()=>{
+      await removePack(record);
+      state.packs=await listStudyPacks();
+      if(state.activeId===record.id){
+        state.activeId=state.packs[0]?.id || null;
+        await setMeta('activeId',state.activeId);
+      }
+      if(state.session?.packId===record.id){state.session=null;await setMeta('session',null);}
+      document.getElementById('modal').close();await render();toast('Material eliminat. Progresul a fost păstrat.');
+    }),'button danger'),
   ]);
 }
 
@@ -907,24 +938,21 @@ async function loadStarter(){
 
 async function refreshDefaultPack(){
   const request=++defaultPackRequest;
-  const manifest=await fetchDefaultPackManifest(document.baseURI);
+  const manifest=await fetchDefaultPackManifest(defaultPackBaseUrl(location.href));
   if(request===defaultPackRequest)state.defaultPack=manifest;
   return state.defaultPack;
 }
 
+function courseSessionOpen(id){
+  return state.session?.packId===id && !state.session.finished;
+}
+
 async function offerDefaultPack(manifest){
-  const previous=state.packs.find(row=>row.id===manifest.id);
+  const previous=courseRecord(manifest);
   const action=defaultPackAction(manifest,previous);
   if(!action || installing)return;
-  if(state.session?.packId===manifest.id && !state.session.finished){
-    toast('Încheie sesiunea acestui pachet înainte de actualizare.');return;
-  }
-  if(action==='replace'){
-    const dialog=modal('Actualizezi pachetul de curs?',el('p',{class:'modal-body'},
-      `Versiunea publicată ${manifest.revision} va înlocui pachetul importat, versiunea ${previous.pack.revision}. Progresul compatibil rămâne salvat.`),[
-      button('Renunță',()=>dialog.close(),'button secondary'),
-      button('Actualizează',act(()=>loadDefaultPack(manifest,previous)))]);
-    return;
+  if(courseSessionOpen(coursePackId(manifest.id))){
+    toast('Încheie sesiunea pachetului de curs înainte de actualizare.');return;
   }
   await loadDefaultPack(manifest,previous);
 }
@@ -933,18 +961,19 @@ async function loadDefaultPack(manifest,previous){
   if(installing)return;
   installing=true;
   const job=jobDialog(previous?'Se actualizează pachetul de curs':'Se descarcă pachetul de curs',`${manifest.title} · ${bytesLabel(manifest.bytes)}`);
+  const base=defaultPackBaseUrl(location.href);
   try{
-    const file=await downloadDefaultPack(document.baseURI,manifest,job.signal,p=>job.update(p*.55));
+    const file=await downloadDefaultPack(base,manifest,job.signal,p=>job.update(p*.55));
     const result=await archiveJob('read',{file},p=>job.update(.55+p*.2,'Se verifică arhiva.'),job.signal);
     const prepared=await validateFiles(result.files,p=>job.update(.75+p*.2,'Se verifică integritatea imaginilor.'));
     validateDefaultPackContents(prepared.pack,manifest);
     job.update(.95,'Se salvează pachetul pe dispozitiv.');
     job.lock();
-    await installPacks([prepared],previous?null:{activeId:manifest.id},
-      {expectedToken:previous?.token ?? null,sha256:manifest.sha256});
+    await installPacks([prepared],null,{expectedToken:previous?.token ?? null,sha256:manifest.sha256});
     state.packs=await listStudyPacks();
-    if(state.session?.packId===manifest.id)state.session=null;
-    if(!previous){state.activeId=manifest.id;state.page=0;state.chapter='all';state.query='';location.hash='library';}
+    if(!state.packs.some(row=>row.id===state.activeId))state.activeId=state.packs[0]?.id || null;
+    if(state.session?.packId===coursePackId(manifest.id))state.session=null;
+    if(!previous){state.page=0;state.chapter='all';state.query='';if(state.route!=='library')location.hash='library';}
     job.finish();
     await render();
     toast(previous?`${manifest.title} a fost actualizat la versiunea ${manifest.revision}.`:
@@ -1069,25 +1098,23 @@ async function checkForUpdates(){
   state.updateChecking=true;refreshUpdateControls();
   try{
     const [app,pack]=await Promise.allSettled([checkAppUpdate(),refreshDefaultPack()]);
-    const manifest=pack.value,record=state.packs.find(row=>row.id===manifest?.id),action=defaultPackAction(manifest,record);
-    let packError=pack.reason;
-    if(action==='update'){
+    const manifest=pack.status==='fulfilled'?pack.value:null,record=courseRecord(manifest),action=defaultPackAction(manifest,record);
+    let packError=pack.status==='rejected'?pack.reason:null;
+    if(action==='install' || action==='update'){
       try{await offerDefaultPack(manifest);}catch(error){packError=error;}
     }
-    if(app.value==='waiting' || app.value==='reload'){
+    if(app.status==='fulfilled' && (app.value==='waiting' || app.value==='reload')){
       if(state.session && !state.session.finished){toast('Poți actualiza aplicația după ce închei sesiunea.');await render();}
       else if(app.value==='waiting'){toast('Se actualizează aplicația.');await activateUpdate();}
       else if(navigator.onLine)await forceRefresh();
       else toast('Reconectează-te la internet și încearcă din nou.',true);
       return;
     }
-    if(state.route==='library')await render();
-    if(action==='replace'){await offerDefaultPack(manifest);return;}
-    if(action==='install'){toast('Pachetul de curs este gata de descărcat din Bibliotecă.');return;}
+    if(state.route==='library' || state.route==='settings')await render();
     if(packError){toast(friendlyError(packError),true);return;}
     if(app.status==='rejected'){toast('Nu am putut verifica aplicația. Verifică conexiunea și încearcă din nou.',true);return;}
-    if(action==='update')return;
-    if(app.value==='unavailable')toast('Verificarea aplicației nu este disponibilă în acest browser.',true);
+    if(action==='install' || action==='update')return;
+    if(app.status==='fulfilled' && app.value==='unavailable')toast('Verificarea aplicației nu este disponibilă în acest browser.',true);
     else toast('Ai deja cele mai recente versiuni.');
   }finally{state.updateChecking=false;refreshUpdateControls();}
 }
@@ -1116,7 +1143,7 @@ async function boot(){
   }
   await render();setupOffline();
   refreshDefaultPack().then(manifest=>{
-    if(manifest && state.route==='library')return render();
+    if(manifest && (state.route==='library' || state.route==='settings'))return render();
   }).catch(()=>{});
   fetch('./starter.json',{cache:'no-store'}).then(response=>response.ok?response.json():null).then(starter=>{
     if(starter && safePath(starter.path) && starter.path.startsWith('packs/') && Number.isInteger(starter.cases) && Number.isFinite(starter.bytes)){state.starter=starter;if(state.route==='library' && !active())render().catch(()=>{});}

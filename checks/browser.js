@@ -1,12 +1,17 @@
-import {openDatabase,installPacks,listPacks,assetBlob,getMeta,setMeta,mergeLearning,validateLearning,learningSnapshot} from '../js/storage.js';
-import {validateFiles} from '../js/schema.js';
+import {openDatabase,installPacks,listPacks,assetBlob,getMeta,setMeta,mergeLearning,validateLearning,learningSnapshot,removePack} from '../js/storage.js';
+import {validateFiles,coursePackId,restoredPackId,studyBackupPacks} from '../js/schema.js';
 import {archiveJob} from '../js/archive.js';
+import {defaultPackBaseUrl} from '../js/default-pack.js';
 import {imageViewer} from '../js/viewer.js';
 import {caseComparisonLayers} from '../js/case-interpretation.js';
 import {scheduleReview,questionSignature,progressKey} from '../js/core.js';
 import {availableExercises,interpretationExercise,selfAssessmentItems,recordSelfAssessment,assessmentMean} from '../js/exercises.js';
 const output=document.getElementById('results'),run=document.getElementById('run'),fixture=document.getElementById('fixture');
 const assert=(condition,message)=>{if(!condition)throw new Error(message);};
+const assertThrows=async(operation,message)=>{
+  let thrown=false;try{await operation();}catch{thrown=true;}
+  assert(thrown,message);
+};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const encode=value=>new TextEncoder().encode(JSON.stringify(value));
 run.addEventListener('click',async()=>{
@@ -55,31 +60,121 @@ run.addEventListener('click',async()=>{
       const {blob}=await archiveJob('write',{files:[{name:'pack.json',data:JSON.stringify(pack)},{name:'images/test.png',data:new Blob([bytes])}]});const result=await archiveJob('read',{file:blob});assert((await validateFiles(result.files)).blobs[0].blob.size===bytes.length,'Arhivă coruptă');
     });
     await check('Pachetul publicat păstrează progresul și protejează sesiunile în curs',async()=>{
-      const id='course.pack', sha256='a'.repeat(64);
+      const id='course.pack', sha256='a'.repeat(64), official=coursePackId(id);
       const install={...prepared,pack:{...prepared.pack,id}};
-      const lookup=async()=>(await listPacks()).find(row=>row.id===id);
+      const lookup=async()=>(await listPacks()).find(row=>row.id===official);
       await installPacks([install],null,{expectedToken:null,sha256});
       const previous=await lookup();
       const next={...install,pack:{...install.pack,revision:'2'}};
       const upgrade=expectedToken=>installPacks([next],null,{expectedToken,sha256:'b'.repeat(64)});
       const progress=await getMeta('progress');
       const rejected=operation=>operation.then(()=>false,()=>true);
-      assert(previous.hostedSha256===sha256,'Pachetul instalat nu a păstrat originea');
+      assert(previous.id===official && previous.hostedSha256===sha256,'Pachetul instalat nu are identificatorul oficial');
       assert(await rejected(upgrade(null)),'O actualizare concurentă a suprascris pachetul');
-      await setMeta('session',{packId:id,finished:false});
+      await setMeta('session',{packId:official,finished:false});
       assert(await rejected(upgrade(previous.token)),'Pachetul cu sesiune în curs a fost suprascris');
       assert((await lookup()).token===previous.token && await assetBlob(previous,'images/test.png'),'Respingerea a modificat pachetul anterior');
-      await setMeta('session',{packId:id,finished:true});
+      await setMeta('session',{packId:'personal.pack',finished:false});
       await upgrade(previous.token);
       const applied=await lookup();
-      assert(applied.pack.revision==='2' && applied.token!==previous.token,'Actualizarea nu a salvat versiunea nouă');
-      assert(same(await getMeta('progress'),progress) && !await getMeta('session'),'Actualizarea a pierdut progresul sau a păstrat sesiunea veche');
+      assert(applied.pack.revision==='2' && applied.token!==previous.token,'Actualizarea nu a salva versiunea nouă');
+      assert(same(await getMeta('progress'),progress),'Actualizarea a pierdut progresul');
+      assert((await getMeta('session'))?.packId==='personal.pack','Actualizarea a atins sesiunea personală');
+      await setMeta('session',null);
+      const personal={...install,pack:{...install.pack,revision:'99.0.0'}};
+      await installPacks([personal]);
+      const personalRow=(await listPacks()).find(row=>row.id===id);
+      assert(personalRow && (await lookup()).hostedSha256==='b'.repeat(64) && (await lookup()).pack.revision==='2',
+        'Pachetul personal a înlocuit instalarea oficială');
+      assert(personalRow.pack.revision==='99.0.0','Pachetul personal nu a fost salvat separat');
+      await removePack(personalRow);
+      await removePack(applied);
+      await installPacks([install]);
+      assert(!(await lookup()),'Reinstalarea manuală nu mai este personală');
     });
     await check('Verificare: diagnostic și interpretare completă',async()=>{
       const pools=availableExercises(prepared.pack,{chapterIds:['respiratory']});
       assert(same(Object.keys(pools),['catalogue','interpretation']),'Metode de verificare neașteptate');
       assert(pools.catalogue.length===1 && pools.interpretation.length===1,'Lipsește o metodă de verificare');
       assert(!availableExercises(prepared.pack,{chapterIds:['renal']}).catalogue.length,'Filtrul nu respectă capitolul');
+    });
+    await check('Migrarea bazei versiunea 1 mută doar instalarea de încredere la identificatorul oficial',async()=>{
+      const legacy='legacy.pack',unmarked='unmarked.pack',sha='c'.repeat(64);
+      const progress={attempts:2,correct:1,streak:0,lapses:1,intervalDays:1,dueAt:0,lastAt:5,lastCorrect:false,signature:'s',caseId:'c1'};
+      async function seed(){
+        const name='radioeasy-legacy-'+crypto.randomUUID();
+        const database=await new Promise((resolve,reject)=>{
+          const request=indexedDB.open(name,1);
+          request.onupgradeneeded=()=>{const opened=request.result;opened.createObjectStore('packs',{keyPath:'id'});
+            const assets=opened.createObjectStore('assets',{keyPath:'key'});assets.createIndex('token','token');opened.createObjectStore('meta');};
+          request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+        });
+        const write=(store,value,key)=>new Promise((resolve,reject)=>{
+          const tx=database.transaction(store,'readwrite');
+          const request=key===undefined?tx.objectStore(store).put(value):tx.objectStore(store).put(value,key);
+          request.onsuccess=()=>resolve();request.onerror=()=>reject(request.error);
+        });
+        const record=id=>({id,pack:{...prepared.pack,id},token:`t-${id}`,total:1,importedAt:1,hostedSha256:sha});
+        await write('packs',record(legacy));
+        await write('packs',{...record(unmarked),hostedSha256:undefined});
+        await write('meta',legacy,'activeId');
+        await write('meta',{packId:legacy,finished:true},'session');
+        await write('meta',{[`${legacy}|c1|mcq`]:progress,[`${unmarked}|c1|mcq`]:progress},'progress');
+        await write('meta',[`${legacy}|c1`],'bookmarks');
+        await write('meta',[`${legacy}|c1`],'visited');
+        database.close();
+        return name;
+      }
+      async function upgraded(name,pageUrl){
+        const migrated=await openDatabase(name,pageUrl);
+        const read=(store,key)=>new Promise((resolve,reject)=>{
+          const request=key===undefined?migrated.transaction(store).objectStore(store).getAll():migrated.transaction(store).objectStore(store).get(key);
+          request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+        });
+        const result={packs:await read('packs'),activeId:await read('meta','activeId'),session:await read('meta','session'),
+          progress:await read('meta','progress'),bookmarks:await read('meta','bookmarks'),visited:await read('meta','visited')};
+        migrated.close();
+        await new Promise(resolve=>{const request=indexedDB.deleteDatabase(name);request.onsuccess=resolve;request.onerror=resolve;request.onblocked=resolve;});
+        return result;
+      }
+      const trustedPage=/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)
+        ?`${location.origin}/?course-preview=1`:defaultPackBaseUrl(location.href).href;
+      const trusted=await upgraded(await seed(),trustedPage);
+      assert(trusted.packs.some(row=>row.id===coursePackId(legacy)) && !trusted.packs.some(row=>row.id===legacy),'Instalarea veche nu a primit identificatorul oficial');
+      const unmarkedRow=trusted.packs.find(row=>row.id===unmarked);
+      assert(unmarkedRow && !trusted.packs.some(row=>row.id===coursePackId(unmarked)),'Un import fără proveniență a fost promovat');
+      assert(trusted.activeId===coursePackId(legacy),'Selecția activă nu a fost migrată');
+      assert(trusted.session?.packId===coursePackId(legacy),'Sesiunea nu a fost migrată');
+      assert(`${coursePackId(legacy)}|c1|mcq` in trusted.progress && `${unmarked}|c1|mcq` in trusted.progress,'Progresul nu a urmat instalarea');
+      assert(same(trusted.bookmarks,[`${coursePackId(legacy)}|c1`]) && same(trusted.visited,[`${coursePackId(legacy)}|c1`]),'Marcajele nu au urmat instalarea');
+      const foreign=await upgraded(await seed(),'https://example.com/mirror/');
+      assert(!foreign.packs.some(row=>row.id===coursePackId(legacy)),'O oglindă necunoscută a fost promovată');
+      assert(foreign.packs.every(row=>row.hostedSha256===undefined),'O oglindă necunoscută a păstrat proveniența');
+      assert(foreign.activeId===legacy && foreign.session?.packId===legacy && `${legacy}|c1|mcq` in foreign.progress,'Datele unei oglinzi necunoscute au fost mutate');
+      db=await openDatabase(name);
+    });
+    await check('Eliminarea refuză tokenul vechi',async()=>{
+      const latest=(await listPacks()).find(row=>row.id==='course.pack');
+      await assertThrows(removePack({...latest,token:'stale'}),'Eliminarea a acceptat un token vechi');
+      assert((await listPacks()).some(row=>row.id===latest.id),'Tokenul vechi a eliminat materialul');
+      await removePack(latest,latest.token);
+      assert(!(await listPacks()).some(row=>row.id===latest.id),'Eliminarea validă a eșuat');
+    });
+    await check('Backupul complet păstrează identitățile de instalare și portabile',async()=>{
+      const folders=[{folder:'packs/000/',id:coursePackId('course.a'),packId:'course.a',revision:'1'},
+        {folder:'packs/001/',id:'course.a',packId:'course.a',revision:'2'}];
+      const catalog=value=>studyBackupPacks({format:'radiology-learning-backup',version:2,packFolders:value},
+        new Map([['backup.json',new Uint8Array()],
+          ...value.filter(row=>typeof row.folder==='string').map(row=>[`${row.folder}pack.json`,new Uint8Array()])]));
+      const entries=catalog(folders);
+      assert(entries.length===2 && entries[0].id===coursePackId('course.a') && entries[0].packId==='course.a','Identitățile din backup s-au pierdut');
+      assert(entries[1].id==='course.a' && entries[1].packId==='course.a' && entries[1].files.has('pack.json'),'Pachetul personal din backup nu este citit');
+      const legacy=catalog([{folder:'packs/000/',id:'course.a',revision:'1'}]);
+      assert(legacy[0].packId==='course.a','Backupul fără packId nu mai este acceptat');
+      await assertThrows(()=>catalog([{...folders[0],packId:'other.a'}]),'Identificarea contradictorie a fost acceptată');
+      await assertThrows(()=>catalog([{...folders[0],folder:'packs/00/'}]),'Directorul invalid a fost acceptat');
+      await assertThrows(()=>catalog([folders[0],{...folders[1],folder:'packs/000/'}]),'Directorul duplicat a fost acceptat');
+      await assertThrows(()=>catalog([folders[0],{...folders[1],packId:'other.a'}]),'Pachetul contradictoriu a fost acceptat');
     });
     await check('Repere: coordonate relative și ascundere în teste',async()=>{
       const viewer=imageViewer(original,prepared.pack.cases[0]);fixture.append(viewer.node);
@@ -151,6 +246,14 @@ run.addEventListener('click',async()=>{
       }finally{viewer.destroy();viewer.node.remove();}
     });
     await check('Înlocuirea reușită curăță imaginile versiunii precedente',async()=>{await installPacks([prepared]);const after=(await listPacks())[0];assert(after.token!==original.token,'Versiune neschimbată');assert(!await assetBlob(original,'images/test.png'),'Imagini orfane');});
+    await check('Eliminarea refuză tokenul vechi',async()=>{
+      await installPacks([{...prepared,pack:{...prepared.pack,id:'removal.pack'}}]);
+      const latest=(await listPacks()).find(row=>row.id==='removal.pack');
+      await assertThrows(removePack({...latest,token:'stale'}),'Eliminarea a acceptat un token vechi');
+      assert((await listPacks()).some(row=>row.id===latest.id),'Tokenul vechi a eliminat materialul');
+      await removePack(latest,latest.token);
+      assert(!(await listPacks()).some(row=>row.id===latest.id),'Eliminarea validă a eșuat');
+    });
     output.textContent+=`\n${passed} verificări trecute.\nInstalarea PWA și pornirea în mod avion necesită verificare manuală pe fiecare platformă.`;
   }catch(error){output.textContent+=`\n✗ ${error.message}\n`;}
   finally{if(db){db.close();indexedDB.deleteDatabase(name);}run.disabled=false;fixture.replaceChildren();}

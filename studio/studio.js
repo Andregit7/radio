@@ -1,12 +1,13 @@
 import {el,button,icon,badge,toast,modal} from './lib/dom.js';
-import {SECTION_LABELS,normalise,caseLabel,caseTitle,caseTitles,diagnosisRank} from './lib/core.js';
-import {LIMITS,validatePack,validateFiles,imageDimensions,requireThat} from './lib/schema.js';
+import {SECTION_LABELS,normalise,searchCatalogue,caseLabel,caseTitle,caseTitles,diagnosisRank} from './lib/core.js';
+import {LIMITS,validatePack,validateFiles,imageDimensions,requireThat,parseJSON,studyBackupPacks,coursePackId} from './lib/schema.js';
 import {packWithoutAnswerBanks} from './lib/pack-compat.js';
+import {defaultPackBaseUrl,defaultPackAction,fetchDefaultPackManifest,downloadDefaultPack,validateDefaultPackContents} from './lib/default-pack.js';
 import {archiveJob} from './lib/archive.js';
 import {imageViewer} from './lib/viewer.js';
 import {caseComparisonLayers,caseInterpretation} from './lib/case-interpretation.js';
 import {annotationWorkbench} from './annotation-workbench.js';
-import {studioLanding,studioWorkspaceHeader} from './landing.js';
+import {studioLanding,studioWorkspaceHeader,chooseBackupPack} from './landing.js';
 
 let db,drafts=[],draft=null,caseId=null,tab='case',saveTimer,saveGeneration=0,undoSnapshot=null,pendingChapterId=null;
 let showStudioMenu=true,pendingUpload=null,workbench=null,saveMessage='Salvat local';
@@ -15,7 +16,8 @@ const navPreferenceKey='radioeasy-studio-nav-collapsed';
 let sidebarCollapsed=false;
 try{sidebarCollapsed=localStorage.getItem(navPreferenceKey)==='true';}catch{}
 const editorPreferences={};
-let registration=null,updateChecking=false,swReloading=false;
+let registration=null,updateChecking=false,courseChecking=false,swReloading=false,officialPack=null;
+const officialPackKey='officialPack';
 const uid=prefix=>prefix+'-'+crypto.randomUUID();
 const act=fn=>async event=>{try{await fn(event);}catch(error){toast(error.message || 'Operația nu a putut fi finalizată.',true);}};
 const currentCase=()=>draft?.pack.cases.find(item=>item.id===caseId);
@@ -31,9 +33,12 @@ function status(message){saveMessage=message;const node=document.getElementById(
 function updateCheckLabel(){return updateChecking?'Verific actualizările…':'Verifică actualizări';}
 function refreshUpdateControls(){
   for(const node of document.querySelectorAll('.update-check')){
-    node.disabled=updateChecking;
+    node.disabled=updateChecking||courseChecking;
     const label=node.querySelector('span');
     if(label)label.textContent=updateCheckLabel();
+  }
+  for(const node of document.querySelectorAll('.studio-course-action')){
+    node.disabled=updateChecking||courseChecking;
   }
 }
 async function activeBuildId(){
@@ -112,34 +117,82 @@ async function activateUpdate(){
   }else toast('Actualizarea nu s-a activat. Reconectează-te la internet și încearcă din nou.',true);
   return false;
 }
+async function checkAppUpdate(){
+  if(!registration)return 'unavailable';
+  const [latest,current]=await Promise.all([latestRelease(),activeBuildId()]);
+  if(registration.waiting)return 'waiting';
+  await registration.update();
+  if(registration.waiting || registration.installing){
+    if(await waitForInstalledWorker(registration,15000)==='waiting')return 'waiting';
+  }
+  if(latest?.buildId && current && latest.buildId!==current){
+    const worker=await registerBuild(latest.buildId);
+    if(worker && await waitForInstalledWorker(worker,10000)==='waiting')return 'waiting';
+    return 'reload';
+  }
+  return 'current';
+}
+
+async function storedOfficialPack(){
+  return await req(db.transaction('meta').objectStore('meta').get(officialPackKey)) ?? null;
+}
+
+async function checkCoursePack(){
+  const base=defaultPackBaseUrl(location.href);
+  const [manifest,installed]=await Promise.all([fetchDefaultPackManifest(base),storedOfficialPack()]);
+  officialPack=installed;
+  if(!manifest)return 'Pachetul de curs nu este disponibil pentru descărcare.';
+  if(!defaultPackAction(manifest,officialPack))return 'Pachetul de curs este la zi.';
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),120000);
+  let file;
+  try{file=await downloadDefaultPack(base,manifest,controller.signal);}
+  finally{clearTimeout(timer);}
+  const {files}=await archiveJob('read',{file});
+  const prepared=await validateFiles(files);
+  validateDefaultPackContents(prepared.pack,manifest);
+
+  const tx=db.transaction('meta','readwrite'),done=txDone(tx),meta=tx.objectStore('meta');
+  const current=await req(meta.get(officialPackKey));
+  const action=defaultPackAction(manifest,current);
+  const next=action?{pack:prepared.pack,files:prepared.blobs,hostedSha256:manifest.sha256}:current;
+  if(action)meta.put(next,officialPackKey);
+  await done;
+  officialPack=next;
+  if(!action)return 'Pachetul de curs este la zi.';
+  return action==='update'?`Pachetul de curs a fost actualizat la versiunea ${manifest.revision}.`:
+    `Pachetul de curs, versiunea ${manifest.revision}, a fost descărcat.`;
+}
+
+async function downloadCoursePack(){
+  if(updateChecking||courseChecking)return;
+  courseChecking=true;refreshUpdateControls();
+  try{toast(await checkCoursePack());}
+  finally{courseChecking=false;if(showStudioMenu)render();}
+}
+
 async function checkForUpdates(){
-  if(updateChecking)return;
-  if(!registration){toast('Actualizarea automată nu este disponibilă în acest browser. Reîncarcă pagina.',true);return;}
+  if(updateChecking||courseChecking)return;
   updateChecking=true;refreshUpdateControls();
+  const [app,course]=await Promise.allSettled([checkAppUpdate(),checkCoursePack()]);
+  const courseMessage=course.status==='fulfilled'?course.value:
+    `Pachetul de curs nu a putut fi verificat. ${course.reason?.message || ''}`.trim();
+  const appStatus=app.status==='fulfilled'?app.value:'failed';
+  if(showStudioMenu)render();
   try{
-    const [latest,current]=await Promise.all([latestRelease(),activeBuildId()]);
-    let status=registration.waiting?'waiting':'none';
-    if(status!=='waiting'){
-      await registration.update();
-      status=await waitForInstalledWorker(registration,15000);
+    if(appStatus==='waiting'){
+      toast(`Se aplică versiunea nouă a aplicației. ${courseMessage}`,course.status==='rejected');
+      await activateUpdate();return;
     }
-    if(status!=='waiting' && latest?.buildId && current && latest.buildId!==current){
-      const worker=await registerBuild(latest.buildId);
-      if(worker)status=await waitForInstalledWorker(worker,10000);
-    }
-    updateChecking=false;refreshUpdateControls();
-    if(status==='waiting'){toast('Se aplică versiunea nouă…');await activateUpdate();return;}
-    if(latest?.buildId && current && latest.buildId!==current){
-      toast('Există o versiune nouă, dar workerul nu s-a activat. Reîncarc forțat.',true);
+    if(appStatus==='reload'){
+      toast(`Versiunea nouă a aplicației necesită reîncărcarea paginii. ${courseMessage}`,course.status==='rejected');
       if(navigator.onLine)await forceRefresh();
-      else toast('Reconectează-te la internet și încearcă din nou.',true);
       return;
     }
-    toast('Ai deja cea mai recentă versiune.');
-  }catch{
-    updateChecking=false;refreshUpdateControls();
-    toast('Nu am putut verifica actualizările. Verifică conexiunea și încearcă din nou.',true);
-  }
+    const appMessage={current:'Aplicația este la zi.',unavailable:'Actualizarea aplicației nu este disponibilă în acest browser.',
+      failed:'Actualizările aplicației nu au putut fi verificate.'}[appStatus];
+    toast(`${appMessage} ${courseMessage}`,appStatus!=='current'||course.status==='rejected');
+  }finally{updateChecking=false;refreshUpdateControls();}
 }
 function changed(){saveGeneration++;status('Se salvează…');clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveNow().catch(error=>{status('Nesalvat');toast(error.message,true);}),450);}
 function remember(){
@@ -149,12 +202,17 @@ function remember(){
 }
 function changeCase(fn){remember();fn(currentCase());changed();}
 async function saveNow(){
-  if(!draft)return;clearTimeout(saveTimer);const generation=saveGeneration,{pack,files}=draft;
+  if(!draft)return;clearTimeout(saveTimer);const generation=saveGeneration,{id,source,pack,files}=draft;
   const tx=db.transaction(['drafts','meta'],'readwrite'),done=txDone(tx);
-  const entry={id:pack.id,title:pack.title};
-  tx.objectStore('drafts').put({id:pack.id,pack,files:[...files].map(([path,blob])=>({path,blob})),updatedAt:Date.now()});
-  tx.objectStore('meta').put(pack.id,'activeId');await done;
+  const record={id,source,pack,files:[...files].map(([path,blob])=>({path,blob})),updatedAt:Date.now()};
+  const entry=draftSummary(record);
+  tx.objectStore('drafts').put(record);
+  tx.objectStore('meta').put(id,'activeId');await done;
   drafts=drafts.filter(row=>row.id!==entry.id);drafts.push(entry);if(generation===saveGeneration)status('Salvat local');
+}
+
+function draftSummary({id,source,pack}){
+  return {id,source,title:pack.title,revision:pack.revision};
 }
 let pendingFocus=null;
 const focusField=id=>{pendingFocus=id;};
@@ -179,7 +237,7 @@ async function newPack(){
   const id=uid('local'),chapters=[{id:'respiratory',label:'Respirator'},{id:'digestive',label:'Digestiv'},{id:'renal',label:'Renal'},{id:'bone',label:'Osos'}];
   const pack={format:'radiology-study-pack',version:1,id,revision:'1.0.0',title:'Pachet nou',description:'',language:'ro',source:{document:'',note:''},
     curriculum:{id:uid('curriculum'),title:'Radiologie',edition:'',chapters,scopes:[{id:'all',label:'Toată materia',chapterIds:chapters.map(c=>c.id)}]},diagnoses:[],cases:[]};
-  openWorkspace({pack,files:new Map()});
+  openWorkspace({id,pack,files:new Map()});
   await saveNow();render();
 }
 async function openDraft(id){
@@ -190,18 +248,29 @@ async function openDraft(id){
   await saveNow();render();
 }
 function projectFromRecord(record){
-  return {pack:packWithoutAnswerBanks(record.pack),files:new Map(record.files.map(({path,blob})=>[path,blob]))};
+  return {id:record.id,source:record.source,pack:packWithoutAnswerBanks(record.pack),
+    files:new Map(record.files.map(({path,blob})=>[path,blob]))};
+}
+
+async function copyCoursePack(){
+  requireThat(officialPack,'Descarcă mai întâi pachetul de curs oficial.');
+  if(draft)await saveNow();
+  const {pack,files}=officialPack;
+  openWorkspace(projectFromRecord({id:`~course-copy:${crypto.randomUUID()}`,source:'course-copy',pack:structuredClone(pack),files}));
+  await saveNow();render();
+  toast('Copia editabilă a pachetului de curs a fost creată.');
 }
 function openWorkspace(next){
   draft=next;caseId=null;tab='case';showStudioMenu=false;pendingChapterId=null;
   undoSnapshot=null;caseViews.clear();scrollMemory.clear();
+  editorPreferences.collapsedDiagnosisChapters=new Set();
   loadCaseNaming();
 }
 
 function undoEdit(){
   if(!undoSnapshot||!canLeaveCase())return;
   const previous=undoSnapshot;undoSnapshot=null;
-  draft={...previous};
+  draft={...draft,...previous};
   if(caseId&&!currentCase())caseId=null;
   changed();render();
 }
@@ -256,12 +325,13 @@ function render(){
   captureScroll(root);
   workbench?.destroy();workbench=null;
   if(showStudioMenu||!draft){
-    root.replaceChildren(studioLanding({drafts,activeId:draft?.pack.id,onNew:act(newPack),
+    root.replaceChildren(studioLanding({drafts,activeId:draft?.id,onNew:act(newPack),
+      officialPack:officialPack?.pack,onDownloadCourse:act(downloadCoursePack),onCopyCourse:act(copyCoursePack),courseChecking,
       onOpenZip:()=>document.getElementById('open-pack').click(),onOpenDraft:act(openDraft),onDeleteDraft:act(deleteDraft),
       onExport:act(exportDraft),onUpdate:act(checkForUpdates),updateChecking,updateLabel:updateCheckLabel()}));
     return;
   }
-  const workspaceHeader=studioWorkspaceHeader({title:draft.pack.title,status:saveMessage,onMenu:act(async()=>{
+  const workspaceHeader=studioWorkspaceHeader({title:draft.pack.title,source:draft.source,status:saveMessage,onMenu:act(async()=>{
     if(!canLeaveCase())return;
     await saveNow();showStudioMenu=true;render();
   })});
@@ -544,7 +614,7 @@ async function deleteDraft(entry){
   if(!entry)return;
   if(!await confirmDestructive({key:skipDeleteKeys.draft,title:'Șterge pachetul',label:'Șterge pachetul',
     message:`Ștergi pachetul „${entry.title || 'fără titlu'}”? Se elimină schița locală, cu cazurile, imaginile și notițele ei. Exportă-l mai întâi dacă vrei să îl păstrezi.`}))return;
-  const isActive=draft?.pack.id===entry.id;
+  const isActive=draft?.id===entry.id;
   if(isActive){clearTimeout(saveTimer);draft=null;caseId=null;showStudioMenu=true;scrollMemory.clear();}
   const tx=db.transaction('drafts','readwrite');tx.objectStore('drafts').delete(entry.id);await txDone(tx);
   drafts=drafts.filter(row=>row.id!==entry.id);
@@ -567,6 +637,77 @@ function showCasePreview(item,initialImageId,initialComparisonId){
   dialog.addEventListener('close',()=>{viewer.destroy();dialog.classList.remove('studio-preview-dialog');},{once:true});
 }
 
+function diagnosisGroups(pack,query=''){
+  const {diagnoses,curriculum:{chapters}}=pack;
+  const chapterIds=new Set(chapters.map(chapter=>chapter.id));
+  const ungrouped=new Map();
+  const entries=diagnoses.map(diagnosis=>{
+    if(diagnosis.chapterIds?.some(id=>chapterIds.has(id)))return diagnosis;
+    ungrouped.set(diagnosis.id,diagnosis);
+    return {...diagnosis,chapterIds:['']};
+  });
+  if(!ungrouped.size)return searchCatalogue(diagnoses,chapters,query);
+  const groups=searchCatalogue(entries,[...chapters,{id:'',label:'Fără capitol'}],query);
+  const fallback=groups.find(group=>group.id==='');
+  if(fallback)fallback.items=fallback.items.map(diagnosis=>ungrouped.get(diagnosis.id));
+  return groups;
+}
+
+function diagnosisChapter(chapter,content,{open=true,onToggle}={}){
+  return el('details',{class:'diagnosis-chapter',open,ontoggle:onToggle},
+    el('summary',{},chapter.label || 'Capitol fără nume'),content);
+}
+
+function positiveDiagnosisField(item){
+  const selectedId=item.diagnosisIds[0];
+  const diagnosis=draft.pack.diagnoses.find(row=>row.id===selectedId);
+  const choose=button([icon('search',16),
+    el('span',{id:'positive-diagnosis-value'},diagnosis?.label || 'Alege un diagnostic'),icon('chevron-down',14)],
+    ()=>openPositiveDiagnosisPicker(item),
+    'button secondary diagnosis-picker-trigger',{'aria-haspopup':'dialog','aria-labelledby':'positive-diagnosis-label positive-diagnosis-value'});
+  return el('div',{class:'studio-field'},el('span',{id:'positive-diagnosis-label'},'Diagnosticul pozitiv'),choose);
+}
+
+function openPositiveDiagnosisPicker(item){
+  const selectedId=item.diagnosisIds[0];
+  const results=el('div',{class:'diagnosis-picker-results',id:'positive-diagnosis-results'});
+  const search=el('input',{type:'search',autofocus:true,'aria-controls':results.id,oninput:refreshResults});
+  function refreshResults(){
+    const groups=diagnosisGroups(draft.pack,search.value);
+    results.replaceChildren(...groups.map(group=>diagnosisChapter(group,
+      el('div',{class:'diagnosis-chapter-content'},...group.items.map(diagnosis=>{
+        const selected=diagnosis.id===selectedId;
+        return button([el('span',{},diagnosis.label || 'Diagnostic fără denumire'),selected?icon('check',16):null],
+          ()=>choose(diagnosis),'button secondary diagnosis-picker-option',{'aria-pressed':String(selected)});
+      })))));
+    if(!groups.length)results.append(el('p',{class:'studio-note',role:'status'},
+      search.value.trim()?'Niciun diagnostic găsit.':'Catalogul nu conține diagnostice.'));
+    results.scrollTop=0;
+  }
+  function choose(diagnosis){
+    dialog.close();
+    if(item!==currentCase() || diagnosis?.id===selectedId)return;
+    changeCase(current=>{
+      current.diagnosisIds=diagnosis?[diagnosis.id]:[];
+      const section=current.sections.find(row=>row.id==='diagnosis');
+      if(diagnosis && !section.items.length)section.items.push({id:uid('point'),text:diagnosis.label});
+      if(caseNaming().mode==='diagnosis')renameCaseByDiagnosis(current);
+    });
+    render();
+    document.querySelector('.diagnosis-picker-trigger')?.focus({preventScroll:true});
+  }
+  refreshResults();
+  const dialog=modal('Alege diagnosticul pozitiv',el('div',{class:'diagnosis-picker'},
+    el('label',{class:'studio-field'},el('span',{},'Caută după denumire sau cuvinte-cheie'),search),results),[
+    selectedId?button('Elimină diagnosticul selectat',()=>choose(null),'button ghost'):null,
+    button('Renunță',()=>dialog.close(),'button secondary'),
+  ],{stacked:true});
+  const title=dialog.querySelector('.modal-head h2');
+  title.id='positive-diagnosis-picker-title';
+  dialog.setAttribute('aria-labelledby',title.id);
+  search.focus();
+}
+
 function renderCaseNotes(item,{observationControls,removeObservation,refreshObservationOrder}){
   const notes=document.createDocumentFragment();
   const state=caseView();
@@ -574,9 +715,7 @@ function renderCaseNotes(item,{observationControls,removeObservation,refreshObse
     ontoggle:event=>{state.caseDetailsOpen=event.target.open;}},el('summary',{},'Detalii caz'),
     field('Numele cazului',item.title,value=>changeCase(c=>c.title=value)),
     selectField('Capitol',draft.pack.curriculum.chapters,item.chapterId,value=>changeCase(c=>c.chapterId=value)),
-    selectField('Diagnosticul pozitiv',[{id:'',label:'Nu este precizat / alege un diagnostic'},...draft.pack.diagnoses.map(d=>({id:d.id,label:d.label}))],item.diagnosisIds[0] || '',value=>{
-      changeCase(c=>{c.diagnosisIds=value?[value]:[];const section=c.sections.find(s=>s.id==='diagnosis');if(value && !section.items.length)section.items.push({id:uid('point'),text:draft.pack.diagnoses.find(d=>d.id===value).label});if(caseNaming().mode==='diagnosis')renameCaseByDiagnosis(c);});render();
-    }),el('p',{class:'studio-note'},'Adaugă sau redenumește diagnosticele din fila „Diagnostice”. Scrie explicațiile în notițele cazului. În Study, fiecare notiță poate fi autoevaluată separat.')));
+    positiveDiagnosisField(item),el('p',{class:'studio-note'},'Adaugă sau redenumește diagnosticele din fila „Diagnostice”. Scrie explicațiile în notițele cazului. În Study, fiecare notiță poate fi autoevaluată separat.')));
   for(const [sectionId,labelText] of Object.entries(SECTION_LABELS)){
     let section=item.sections.find(s=>s.id===sectionId);if(!section){section={id:sectionId,label:labelText,items:[],status:'missing'};item.sections.push(section);}
     const group=el('section',{class:'studio-form-section'},el('h2',{},labelText));
@@ -739,20 +878,91 @@ function observationReorder(group,onReorder){
 }
 
 function renderCatalogue(work){
+  const collapsed=editorPreferences.collapsedDiagnosisChapters ??= new Set();
+  const pack=draft.pack,chapters=pack.curriculum.chapters;
   work.append(el('div',{class:'studio-title'},el('h1',{},'Catalogul de diagnostice'),badge(`${draft.pack.diagnoses.length} INTRĂRI`)),
     el('p',{class:'studio-note'},'Asociază diagnosticele din catalog cu cazurile. În Study, studenții le văd ca referință când își verifică răspunsul.'));
-  const name=el('input',{type:'text',placeholder:'Denumirea completă','aria-label':'Diagnostic nou'}),chapter=el('select',{'aria-label':'Capitolul diagnosticului'},...draft.pack.curriculum.chapters.map(c=>el('option',{value:c.id},c.label)));
+  const name=el('input',{type:'text',placeholder:'Denumirea completă','aria-label':'Diagnostic nou'}),chapter=el('select',{'aria-label':'Capitolul diagnosticului'},...chapters.map(c=>el('option',{value:c.id},c.label)));
   work.append(el('section',{class:'studio-form-section'},el('h2',{},'Diagnostic nou'),el('label',{class:'studio-field'},el('span',{},'Denumire'),name),el('label',{class:'studio-field'},el('span',{},'Capitol'),chapter),
     button('Adaugă în catalog',()=>{
-    const label=name.value.trim();if(!label){toast('Completează denumirea.',true);return;}
-    if(draft.pack.diagnoses.some(d=>normalise(d.label)===normalise(label))){toast('Diagnosticul există deja în catalog.',true);return;}
-    remember();draft.pack.diagnoses.push({id:uid('diagnosis'),label,chapterIds:[chapter.value]});changed();render();
-  })));
+      const label=name.value.trim();if(!label){toast('Completează denumirea.',true);return;}
+      if(draft.pack.diagnoses.some(d=>normalise(d.label)===normalise(label))){toast('Diagnosticul există deja în catalog.',true);return;}
+      if(!chapter.value){toast('Adaugă un capitol în fila „Programa”.',true);return;}
+      const diagnosis={id:uid('diagnosis'),label,chapterIds:[chapter.value]};
+      remember();draft.pack.diagnoses.push(diagnosis);collapsed.delete(chapter.value);
+      focusField(diagnosis.id);changed();render();
+    })));
   const list=el('div',{class:'studio-panel-list'});
-  for(const diagnosis of draft.pack.diagnoses)list.append(el('section',{class:'studio-catalogue-row'},
-    field('Denumire completă',diagnosis.label,value=>{remember();diagnosis.label=value;changed();}),
-    el('div',{class:'studio-checks studio-catalogue-tools'},...draft.pack.curriculum.chapters.map(c=>{const input=el('input',{type:'checkbox',checked:diagnosis.chapterIds.includes(c.id),onchange:()=>{if(!input.checked&&diagnosis.chapterIds.length<=1){input.checked=true;toast('Diagnosticul are nevoie de cel puțin un capitol.',true);return;}if(input.checked)diagnosis.chapterIds=[...new Set([...diagnosis.chapterIds,c.id])];else diagnosis.chapterIds=diagnosis.chapterIds.filter(id=>id!==c.id);changed();}});return el('label',{},input,c.label);}),
-      button([icon('trash',14),'Șterge diagnosticul'],()=>deleteDiagnosis(diagnosis),'button ghost studio-danger-text'))));
+  const inputsByDiagnosis=new Map(),rowsByChapter=new Map();
+  const pendingReorder=new Set();
+  let pointerDown=false,reorderFrame=0;
+  function scheduleReorder(){
+    if(pointerDown || reorderFrame || !pendingReorder.size)return;
+    reorderFrame=requestAnimationFrame(()=>{
+      reorderFrame=0;
+      if(pointerDown || !list.isConnected)return;
+      for(const group of diagnosisGroups(pack)){
+        const {content,rows}=rowsByChapter.get(group.id);
+        let next=null;
+        for(let index=group.items.length-1;index>=0;index--){
+          const id=group.items[index].id,row=rows.get(id);
+          if(pendingReorder.has(id) && row.nextElementSibling!==next)content.insertBefore(row,next);
+          next=row;
+        }
+      }
+      pendingReorder.clear();
+    });
+  }
+  // Keep rows under the pointer stable until the click that ended the edit has finished.
+  work.addEventListener('pointerdown',event=>{
+    const focused=document.activeElement;
+    if(!event.isPrimary || event.target===focused || !list.contains(focused) || !focused.matches('input[type="text"]'))return;
+    pointerDown=true;
+    const listeners=new AbortController();
+    const release=end=>{
+      if(end.type!=='blur' && end.pointerId!==event.pointerId)return;
+      listeners.abort();pointerDown=false;
+      scheduleReorder();
+    };
+    for(const eventName of ['pointerup','pointercancel','blur'])window.addEventListener(eventName,release,{signal:listeners.signal});
+  });
+
+  for(const group of diagnosisGroups(pack)){
+    const content=el('div',{class:'diagnosis-chapter-content'}),rows=new Map();
+    rowsByChapter.set(group.id,{content,rows});
+    for(const diagnosis of group.items){
+      const nameField=field('Denumire completă',diagnosis.label,value=>{
+        remember();diagnosis.label=value;changed();
+        for(const other of inputsByDiagnosis.get(diagnosis.id))if(other!==input)other.value=value;
+      },{controlId:diagnosis.id});
+      const input=nameField.querySelector('input');
+      if(!inputsByDiagnosis.has(diagnosis.id))inputsByDiagnosis.set(diagnosis.id,[]);
+      inputsByDiagnosis.get(diagnosis.id).push(input);
+      input.addEventListener('change',()=>{
+        pendingReorder.add(diagnosis.id);
+        scheduleReorder();
+      });
+      const row=el('section',{class:'studio-catalogue-row'},nameField,
+        el('div',{class:'studio-checks studio-catalogue-tools'},...chapters.map(chapter=>{
+          const chapterIds=diagnosis.chapterIds ?? [];
+          const checkbox=el('input',{type:'checkbox',checked:chapterIds.includes(chapter.id),onchange:()=>{
+            if(!checkbox.checked && chapterIds.length<=1){
+              checkbox.checked=true;toast('Diagnosticul are nevoie de cel puțin un capitol.',true);return;
+            }
+            remember();
+            diagnosis.chapterIds=checkbox.checked?[...chapterIds,chapter.id]:chapterIds.filter(id=>id!==chapter.id);
+            changed();render();
+          }});
+          return el('label',{},checkbox,chapter.label);
+        }),button([icon('trash',14),'Șterge diagnosticul'],()=>deleteDiagnosis(diagnosis),'button ghost studio-danger-text')));
+      rows.set(diagnosis.id,row);
+      content.append(row);
+    }
+    list.append(diagnosisChapter(group,content,{open:!collapsed.has(group.id),onToggle:event=>{
+      if(!event.target.isConnected)return;
+      if(event.target.open)collapsed.delete(group.id);else collapsed.add(group.id);
+    }}));
+  }
   work.append(list);
 }
 
@@ -836,14 +1046,57 @@ function sanitiseForExport(pack){
   }
 }
 
-async function importDraft(file){
-  requireThat(file.size<=LIMITS.archive,'Pachetul depășește 32 MiB.');if(draft)await saveNow();
-  status('Se verifică arhiva…');const {files}=await archiveJob('read',{file}),prepared=await validateFiles(files);
+function archiveJson(data){
+  requireThat(data.byteLength<=LIMITS.json,'Fișierul JSON depășește limita de 3 MiB.');
+  return parseJSON(new TextDecoder('utf-8',{fatal:true}).decode(data));
+}
+
+async function openImportedDraft(prepared,{id=prepared.pack.id,source}={}){
   const use=async()=>{
-    openWorkspace(projectFromRecord({pack:prepared.pack,files:prepared.blobs}));
+    if(draft)await saveNow();
+    openWorkspace(projectFromRecord({id,source,pack:prepared.pack,files:prepared.blobs}));
     await saveNow();render();toast('Pachet deschis în Studio.');
   };
-  if(drafts.some(row=>row.id===prepared.pack.id))modal('Înlocuiești proiectul local?',el('p',{class:'modal-body'},'Există deja o schiță cu același identificator. Exportă schița curentă înainte, dacă vrei să păstrezi ambele versiuni.'),[button('Renunță',()=>document.getElementById('modal').close(),'button secondary'),button('Înlocuiește',act(async()=>{document.getElementById('modal').close();await use();}))]);else await use();
+  if(!drafts.some(row=>row.id===id)){await use();return;}
+  const dialog=modal('Înlocuiești proiectul local?',el('p',{class:'modal-body'},
+    'Există deja o schiță cu același identificator. Exportă schița curentă înainte, dacă vrei să păstrezi ambele versiuni.'),[
+    button('Renunță',()=>dialog.close(),'button secondary'),
+    button('Înlocuiește',act(async()=>{dialog.close();await use();})),
+  ]);
+}
+
+async function openBackupPack(entry){
+  const prepared=await validateFiles(entry.files);
+  requireThat(prepared.pack.id===entry.packId && prepared.pack.revision===entry.revision,
+    'Identificare de pachet contradictorie în backup.');
+  const id=entry.id===entry.packId?entry.packId:`~backup:${crypto.randomUUID()}`;
+  const source=entry.id===coursePackId(entry.packId)?'backup-course':'backup-personal';
+  await openImportedDraft(prepared,{id,source});
+}
+
+function backupPackTitle(entry){
+  try{
+    const {title}=archiveJson(entry.files.get('pack.json')) ?? {};
+    if(typeof title==='string'&&title.trim()&&title.length<=200)return title;
+  }catch{}
+  return entry.packId;
+}
+
+async function importDraft(file){
+  requireThat(file.size<=LIMITS.archive,'Arhiva depășește limita de 32 MiB.');
+  if(draft)await saveNow();
+  status('Se verifică arhiva.');
+  try{
+    const result=await archiveJob('read',{file}),files=new Map(result.files.map(({name,data})=>[name,data]));
+    if(!files.has('backup.json')){
+      await openImportedDraft(await validateFiles(files));return;
+    }
+    const entries=studyBackupPacks(archiveJson(files.get('backup.json')),files);
+    requireThat(entries.length,'Copia de siguranță conține doar progres. Deschide un ZIP care include materiale.');
+    if(entries.length===1){await openBackupPack(entries[0]);return;}
+    chooseBackupPack(entries.map(entry=>({entry,title:backupPackTitle(entry),
+      official:entry.id===coursePackId(entry.packId)})),act(openBackupPack));
+  }finally{status('Salvat local');}
 }
 
 async function exportDraft(){
@@ -866,7 +1119,12 @@ async function exportDraft(){
 async function boot(){
   requireThat(globalThis.indexedDB,'Deschide Studio într-un browser obișnuit, cu stocare locală disponibilă.');
   const request=indexedDB.open('radia-studio-v1',1);request.onupgradeneeded=()=>{request.result.createObjectStore('drafts',{keyPath:'id'});request.result.createObjectStore('meta');};db=await req(request);db.onversionchange=()=>db.close();
-  const records=await req(db.transaction('drafts').objectStore('drafts').getAll());drafts=records.map(row=>({id:row.id,title:row.pack.title}));const id=await req(db.transaction('meta').objectStore('meta').get('activeId'));
+  const [records,id,installed]=await Promise.all([
+    req(db.transaction('drafts').objectStore('drafts').getAll()),
+    req(db.transaction('meta').objectStore('meta').get('activeId')),
+    storedOfficialPack(),
+  ]);
+  drafts=records.map(draftSummary);officialPack=installed;
   const saved=records.find(row=>row.id===id)||records.reduce((latest,row)=>!latest||row.updatedAt>latest.updatedAt?row:latest,null);
   if(saved)draft=projectFromRecord(saved);
   render();

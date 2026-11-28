@@ -1,8 +1,26 @@
 import { LIMITS, parseJSON, requireThat, safePath } from './schema.js';
 
 const MANIFEST_LIMIT = 4 * 1024;
+const PUBLISHED_PACK_BASE = 'https://andregit7.github.io/radio/';
+const LOOPBACK_NAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const revisionPattern = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){0,3}$/;
 const packIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/;
+
+export function defaultPackBaseUrl(pageUrl) {
+  const page = new URL(pageUrl);
+  if (page.protocol === 'http:' && LOOPBACK_NAMES.has(page.hostname) && page.searchParams.get('course-preview') === '1') {
+    return new URL('/', page.origin);
+  }
+  return new URL(PUBLISHED_PACK_BASE);
+}
+
+function trustedPackBase(base) {
+  const url = new URL(base);
+  const localPreview = url.protocol === 'http:' && LOOPBACK_NAMES.has(url.hostname) &&
+    url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
+  requireThat(url.href === PUBLISHED_PACK_BASE || localPreview, 'Sursa pachetului de curs este invalidă.');
+  return url;
+}
 
 export function comparePackRevisions(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || !revisionPattern.test(a) || !revisionPattern.test(b)) return null;
@@ -29,9 +47,9 @@ export function validateDefaultPackManifest(raw) {
 
 export function defaultPackAction(manifest, record) {
   if (!manifest) return null;
-  if (!record) return 'install';
+  if (!record?.hostedSha256) return 'install';
   if (comparePackRevisions(manifest.revision, record.pack.revision) !== 1) return null;
-  return record.hostedSha256 ? 'update' : 'replace';
+  return 'update';
 }
 
 async function readLimited(response, limit, onProgress = () => {}) {
@@ -55,11 +73,12 @@ async function readLimited(response, limit, onProgress = () => {}) {
 }
 
 export async function fetchDefaultPackManifest(base) {
+  const url = new URL('default-pack.json', trustedPackBase(base));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const response = await fetch(new URL('./default-pack.json', base), {
-      cache: 'no-store', redirect: 'error', signal: controller.signal,
+    const response = await fetch(url, {
+      cache: 'no-store', credentials: 'omit', redirect: 'error', signal: controller.signal,
     });
     if (response.status === 404) return null;
     requireThat(response.ok, 'Nu am putut verifica pachetul de curs.');
@@ -69,13 +88,15 @@ export async function fetchDefaultPackManifest(base) {
 }
 
 export async function downloadDefaultPack(base, manifest, signal, onProgress) {
-  const response = await fetch(new URL(manifest.path, base), { cache: 'no-store', redirect: 'error', signal });
+  const announced = validateDefaultPackManifest(manifest);
+  const url = new URL(announced.path, trustedPackBase(base));
+  const response = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', signal });
   requireThat(response.ok, 'Pachetul de curs nu poate fi descărcat.');
-  const blob = await readLimited(response, manifest.bytes, onProgress);
-  requireThat(blob.size === manifest.bytes, 'Descărcarea pachetului de curs este incompletă.');
+  const blob = await readLimited(response, announced.bytes, onProgress);
+  requireThat(blob.size === announced.bytes, 'Descărcarea pachetului de curs este incompletă.');
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
   const sha256 = Array.from(digest, value => value.toString(16).padStart(2, '0')).join('');
-  requireThat(sha256 === manifest.sha256, 'Arhiva descărcată nu corespunde versiunii publicate.');
+  requireThat(sha256 === announced.sha256, 'Arhiva descărcată nu corespunde versiunii publicate.');
   return blob;
 }
 

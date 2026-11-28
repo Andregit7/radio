@@ -1,7 +1,7 @@
 {
   "app": "radioeasy-study",
   "version": "0.5.1",
-  "buildId": "b6a815c4f958",
+  "buildId": "fe08ffef238b",
   "files": [
     {
       "path": ".nojekyll",
@@ -35,8 +35,8 @@
     },
     {
       "path": "index.html",
-      "bytes": 1556,
-      "sha256": "236b2c2ec469ec0203c43654abe0531312e526d543c58f99598a915c1548c367"
+      "bytes": 1591,
+      "sha256": "141ba8d499115db910b69c1b05efefd6997f92811135a03a42346fffb687b92c"
     },
     {
       "path": "js/annotation-view.js",
@@ -45,8 +45,8 @@
     },
     {
       "path": "js/app.js",
-      "bytes": 76548,
-      "sha256": "ef90952237a0ebb631a60394bb40ea0dac66b0c0d97a437a3fc3c0093b85b59f"
+      "bytes": 77870,
+      "sha256": "3fa7525d35e063234c9aecd17f1519c33452891a34abde88dee98a5d90dd4153"
     },
     {
       "path": "js/appearance.js",
@@ -85,8 +85,8 @@
     },
     {
       "path": "js/default-pack.js",
-      "bytes": 4119,
-      "sha256": "7d5bab98472e5aa2ca5283bc96e5fc3fdc7e0b79f59c1df01cdf34262f06cc92"
+      "bytes": 5058,
+      "sha256": "979899c8e6adc7ced226c8da2216dec5654d16915bea6c25e589ad44f9889989"
     },
     {
       "path": "js/dom.js",
@@ -105,13 +105,13 @@
     },
     {
       "path": "js/schema.js",
-      "bytes": 27284,
-      "sha256": "184bc2db62bef620f468640530bbfbdabbce37d97eda8cfc1672cec47c268136"
+      "bytes": 29604,
+      "sha256": "190ebd409f1a813c7ceb2abd3e67378e03a42977a362c02eaa94fa7eafd3a6bc"
     },
     {
       "path": "js/storage.js",
-      "bytes": 10999,
-      "sha256": "7eb86d549acc08d86ddad6cdba9934a7af4f0a13ee52c77e5f36b0e695efdf26"
+      "bytes": 14750,
+      "sha256": "91886a89340c7e505c8898cfa9927de9d47177cf590c84adf16a4cbb05d5476a"
     },
     {
       "path": "js/structured.js",
@@ -141,8 +141,8 @@
     {
       "path": "sw.js",
       "bytes": 1868,
-      "sha256": "3eda8a3a89bf676bbb593116594ddd99e71238d3f773050686afab48add8bd54"
+      "sha256": "6ccd4dc528a809e9d6c6bb4ffef8b8bb9545ae9c1057733f85784d2016a37073"
     }
   ],
-  "totalBytes": 311695
+  "totalBytes": 320062
 }

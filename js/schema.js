@@ -14,6 +14,24 @@ const oneOf = (value, values) => values.includes(value);
 export const safePath = value => typeof value === 'string' && value.length <= 220 &&
   /^[a-zA-Z0-9_./-]+$/.test(value) && !value.startsWith('/') && !value.includes('..') && !value.includes('//') && !value.endsWith('/');
 
+export const coursePackId = packId => `~course:${packId}`;
+export const restoredPackId = (packId, slot = 1) => `~restored:${packId}${slot === 1 ? '' : `~${slot}`}`;
+
+export function isRestoredPackId(localId, packId) {
+  if (typeof localId !== 'string') return false;
+  const base = restoredPackId(packId);
+  return localId === base || (localId.startsWith(`${base}~`) && /^[1-9]\d{0,5}$/.test(localId.slice(base.length + 1)) &&
+    Number(localId.slice(base.length + 1)) > 1);
+}
+
+export function validStudyPackId(localId) {
+  if (typeof localId !== 'string') return false;
+  if (localId.startsWith('~course:')) return id(localId.slice('~course:'.length));
+  if (!localId.startsWith('~restored:')) return id(localId);
+  const packId = localId.slice('~restored:'.length).split('~')[0];
+  return id(packId) && isRestoredPackId(localId, packId);
+}
+
 const SECTION_IDS = ['examination', 'projection', 'findings', 'diagnosis', 'differentials', 'investigations'];
 const CHOICE_SECTIONS = ['examination', 'projection', 'differentials', 'investigations'];
 const SHAPES = ['ellipse', 'rect', 'polygon', 'arrow'];
@@ -35,6 +53,31 @@ export function parseJSON(value, max = LIMITS.json) {
   try { return JSON.parse(value, (key, item) => {
     requireThat(!['__proto__', 'prototype', 'constructor'].includes(key), 'Cheie JSON nesigură.'); return item;
   }); } catch (error) { throw new Error(`JSON invalid: ${error.message}`); }
+}
+
+export function studyBackupPacks(raw, files) {
+  requireThat(raw?.format === 'radiology-learning-backup' && [1, 2].includes(raw.version), 'Backup de progres incompatibil.');
+  requireThat(list(raw.packFolders, 100), 'Lista pachetelor din backup este invalidă.');
+  const byFolder = new Map(), localIds = new Set();
+  for (const entry of raw.packFolders) {
+    requireThat(object(entry) && typeof entry.folder === 'string' && /^packs\/[0-9]{3}\/$/.test(entry.folder) &&
+      !byFolder.has(entry.folder), 'Director de backup invalid.');
+    const packId = entry.packId ?? entry.id;
+    requireThat(id(packId) && typeof entry.revision === 'string' && entry.revision.length < 100 &&
+      (entry.id === packId || entry.id === coursePackId(packId) || isRestoredPackId(entry.id, packId)) &&
+      !localIds.has(entry.id), 'Identificare de pachet contradictorie în backup.');
+    localIds.add(entry.id);
+    byFolder.set(entry.folder, { folder: entry.folder, id: entry.id, packId, revision: entry.revision, files: new Map() });
+  }
+  for (const [name, data] of files) {
+    if (name === 'backup.json') continue;
+    const entry = byFolder.get(name.slice(0, 10));
+    requireThat(entry, 'Backupul conține fișiere nerecunoscute.');
+    entry.files.set(name.slice(entry.folder.length), data);
+  }
+  const entries = [...byFolder.values()];
+  requireThat(entries.every(entry => entry.files.has('pack.json')), 'Lipsește pack.json dintr-un director de backup.');
+  return entries;
 }
 
 function points(row, minimum) {
