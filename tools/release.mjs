@@ -2,8 +2,8 @@ import {readFile,writeFile,mkdir,copyFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
-import {collectFiles,buildIdFor} from './build-identity.mjs';
-const root=path.resolve(fileURLToPath(new URL('../',import.meta.url))),version=JSON.parse(await readFile(path.join(root,'package.json'),'utf8')).version;
+import {collectFiles,buildIdFor,appVersionFor} from './build-identity.mjs';
+const root=path.resolve(fileURLToPath(new URL('../',import.meta.url))),version=await appVersionFor(root);
 for(const [kind,directory] of [['study','dist'],['studio','studio']]){
   const base=path.join(root,directory);
   await writeFile(path.join(base,'.nojekyll'),'');

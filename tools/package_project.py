@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +45,7 @@ def main():
             archive.writestr(target, content)
             report.append({'path': target, 'bytes': len(content), 'sha256': hashlib.sha256(content).hexdigest()})
         archive.writestr('SOURCE-CHECKSUMS.json', json.dumps(report, ensure_ascii=False, indent=2) + '\n')
-        version = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))['version']
+        version = re.search(r"export const APP_VERSION = '([^']+)'", (ROOT / 'dist' / 'js' / 'core.js').read_text(encoding='utf-8')).group(1)
         archive.writestr('START-HERE.md', f'''# RadioEasy v{version}
 
 Study: https://andregit7.github.io/radio/

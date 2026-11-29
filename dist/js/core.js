@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.5.1';
+export const APP_VERSION = '1.0.0';
 export const DAY = 86_400_000;
 export const SECTION_LABELS = Object.freeze({
   examination: 'Tipul examinării', projection: 'Incidență', findings: 'Semiologie',
@@ -146,6 +146,7 @@ export function caseLabel(pack, item) {
 }
 
 export function bytesLabel(bytes = 0) {
+  if (bytes < 1000) return `${Math.round(bytes)} B`;
   return bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`;
 }
 

@@ -51,7 +51,7 @@ A doc may state a **fact that cannot change without someone deliberately changin
 
 | Fact | Source of truth |
 |---|---|
-| app version | `dist/js/core.js` → `APP_VERSION` |
+| app version | `dist/js/core.js` → `APP_VERSION` (read by `tools/build-identity.mjs`, so release, verify and packaging all agree) |
 | pack/bank/backup format versions | `dist/js/schema.js` (`version: 1` checks) |
 | limits (entries, pixels, path length) | `dist/js/schema.js` → `LIMITS` |
 | review intervals, day length | `dist/js/core.js` → `scheduleReview`, `DAY` |
@@ -69,7 +69,7 @@ same line, so the next reader can re-derive instead of trusting.
 Verified stale at the last audit. Do not copy them into new docs.
 
 - `docs/architecture.md` — said "Studio v0.1" while the package was at 0.2.0 (fixed;
-  the doc now says "Studio"). Use `package.json` / `APP_VERSION` for versions.
+  the doc now says "Studio"). Use `APP_VERSION` in `dist/js/core.js` for versions.
 - `tools/package_project.py` — the `START-HERE.md` it generates hardcodes a version
   and a test/check count. That text is baked into every packaged ZIP, so it goes stale
   silently. Keep it free of counts, or regenerate it.

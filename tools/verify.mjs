@@ -2,6 +2,7 @@ import {readFile,writeFile,readdir,mkdir} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import {appVersionFor} from './build-identity.mjs';
 const root=path.resolve(fileURLToPath(new URL('../',import.meta.url))),tests=(await readdir(path.join(root,'tests'))).filter(f=>f.endsWith('.test.mjs')).map(f=>path.join(root,'tests',f));
 const run=spawnSync(process.execPath,['--test','--test-reporter=tap',...tests],{cwd:root,encoding:'utf8'});
 const check=spawnSync(process.execPath,[path.join(root,'tools/check.mjs')],{cwd:root,encoding:'utf8'});
@@ -21,7 +22,7 @@ try{
   coursePack={cases:build.cases,diagnoses:build.diagnoses,sourceDerivedMCQs:build.questions,
     annotations:build.annotationCount};
 }catch{}
-const report={version:JSON.parse(await readFile(path.join(root,'package.json'),'utf8')).version,generatedAt:new Date().toISOString(),
+const report={version:await appVersionFor(root),generatedAt:new Date().toISOString(),
   nodeTests:{exitCode:run.status,tests:metric('tests'),passed:metric('pass'),failed:metric('fail'),skipped:metric('skipped')},
   staticChecks:{exitCode:check.status,result:check.stdout.trim()},
   browserIntegration,
