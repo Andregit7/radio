@@ -1,12 +1,24 @@
 import { coursePackId, isRestoredPackId, validStudyPackId, requireThat, parseJSON, LIMITS } from './schema.js';
 import { validNoteScore } from './exercises.js';
 import { defaultPackBaseUrl } from './default-pack.js';
-export const DB_NAME='radia-study-v1';
-let database;
+export const DB_NAME='radioeasy-study-v1';
+// The library used to live under a different database name; remove it once per page load.
+const RETIRED_DB_NAME='radia-study-v1';
+let database,retiredDatabaseCleared=false;
 const requestResult=request=>new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+function clearRetiredDatabase(){
+  if(retiredDatabaseCleared)return Promise.resolve();
+  retiredDatabaseCleared=true;
+  return new Promise(resolve=>{
+    let request;
+    try{request=indexedDB.deleteDatabase(RETIRED_DB_NAME);}catch{return resolve();}
+    request.onsuccess=request.onerror=request.onblocked=()=>resolve();
+  });
+}
 export async function openDatabase(name=database?.name || DB_NAME, pageUrl=globalThis.location?.href) {
   if(database && database.name===name)return database;
   requireThat(globalThis.indexedDB,'Browserul nu oferă stocare locală. Deschide aplicația în Safari, Chrome, Edge sau Firefox, într-o fereastră obișnuită.');
+  if(name===DB_NAME)await clearRetiredDatabase();
   const request=indexedDB.open(name,2);
   request.onupgradeneeded=event=>{
     if(event.oldVersion===0){
