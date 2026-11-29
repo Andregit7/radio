@@ -85,7 +85,7 @@ addEventListener('resize',closeTip);
 const DUE_LABEL = 'De repetat acum';
 const DUE_INFO = {
   title: 'Ce înseamnă „De repetat acum”',
-  text: 'Exerciții (Diagnostic/Interpretare completă) deja făcute care ar trebui repetate pentru a nu uita materia. Timpul după care un exercițiu ar trebui repetat depinde dacă răspunsul tău a fost greșit - 10 min - sau corect - în 1 zi, apoi 3 zile, apoi se dublează (6, 12, 24, 48), până la 90 de zile.',
+  text: 'Exerciții (Diagnostic/Interpretare completă) deja făcute care ar trebui repetate pentru a nu uita materia. Timpul după care un exercițiu ar trebui repetat depinde dacă răspunsul tău la ultima evaluare a fost greșit - 10 min - sau corect (și câte rezolvări corecte ai pentru acel exercițiu la evaluări consecutive): una = 1 zi, două = 3 zile, apoi se dublează (6, 12, 24, 48), până la 90 de zile.',
 };
 const VERIFIED_INFO = {
   title: 'Ce înseamnă „cazuri de verificat”',
