@@ -423,11 +423,14 @@ function openLastAssessment(source, assessment) {
     [button('Închide', () => dialog.close(), 'button secondary')]);
 }
 
+function referenceDiagnoses(record, source) {
+  const notes = diagnosisNotes(source);
+  return notes.length ? notes : canonicalDiagnosisLabels(record, source);
+}
+
 function diagnosisReference(record, source) {
-  const labels = canonicalDiagnosisLabels(record, source);
-  const items = diagnosisNotes(source);
   return el('div', { class: 'feedback' }, el('h3', {}, 'Diagnostic de referință'),
-    ...[...new Set([...labels, ...items])].map(text => el('p', {}, text)));
+    ...[...new Set(referenceDiagnoses(record, source))].map(text => el('p', {}, text)));
 }
 
 function diagnosisNotes(source) {
@@ -672,9 +675,8 @@ function renderResults(main, record, session) {
     const detail = typeof answer.correct === 'boolean'
       ? el('p', { class: 'result-answer ' + (answer.correct ? 'right' : 'wrong') }, status.label)
       : null;
-    const labels = answer.correct === false ? canonicalDiagnosisLabels(record, source) : [];
     const reference = answer.correct === false
-      ? el('p', { class: 'result-answer right' }, 'Diagnostic de referință: ' + (labels.length ? labels : diagnosisNotes(source)).join(', '))
+      ? el('p', { class: 'result-answer right' }, 'Diagnostic de referință: ' + referenceDiagnoses(record, source).join(', '))
       : null;
     const action = answer.skipped || answer.scores || typeof answer.correct === 'boolean' ? 'Vezi explicația'
       : q.kind === 'interpretation' ? 'Autoevaluează' : 'Verifică diagnosticul';
