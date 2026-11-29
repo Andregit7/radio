@@ -1002,7 +1002,7 @@ function refreshUpdateControls(){
 async function activeBuildId(){
   try{
     const scope=state.registration?.scope || new URL('./',location.href).href;
-    const prefix=`radia-shell:${scope}`;
+    const prefix=`radioeasy-shell:${scope}`;
     const key=(await caches.keys()).find(name=>name.startsWith(prefix));
     if(key)return key.slice(prefix.length).match(/-([0-9a-f]{12})$/)?.[1] || null;
     const response=await caches.match(new URL('./release.json',document.baseURI).href);

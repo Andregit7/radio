@@ -44,7 +44,7 @@ function refreshUpdateControls(){
 async function activeBuildId(){
   try{
     const scope=registration?.scope || new URL('./',location.href).href;
-    const prefix=`radia-studio:${scope}`;
+    const prefix=`radioeasy-studio:${scope}`;
     const key=(await caches.keys()).find(name=>name.startsWith(prefix));
     if(key)return key.slice(prefix.length).match(/-([0-9a-f]{12})$/)?.[1] || null;
     const response=await caches.match(new URL('./release.json',document.baseURI).href);
@@ -1118,7 +1118,9 @@ async function exportDraft(){
 
 async function boot(){
   requireThat(globalThis.indexedDB,'Deschide Studio într-un browser obișnuit, cu stocare locală disponibilă.');
-  const request=indexedDB.open('radia-studio-v1',1);request.onupgradeneeded=()=>{request.result.createObjectStore('drafts',{keyPath:'id'});request.result.createObjectStore('meta');};db=await req(request);db.onversionchange=()=>db.close();
+  const request=indexedDB.open('radioeasy-studio-v1',1);request.onupgradeneeded=()=>{request.result.createObjectStore('drafts',{keyPath:'id'});request.result.createObjectStore('meta');};db=await req(request);db.onversionchange=()=>db.close();
+  // Drafts written under the former database name are discarded.
+  await new Promise(resolve=>{const retired=indexedDB.deleteDatabase('radia-studio-v1');retired.onsuccess=retired.onerror=retired.onblocked=()=>resolve();});
   const [records,id,installed]=await Promise.all([
     req(db.transaction('drafts').objectStore('drafts').getAll()),
     req(db.transaction('meta').objectStore('meta').get('activeId')),
