@@ -40,9 +40,57 @@ function chapterLabel(pack,id){return pack.curriculum.chapters.find(row=>row.id=
 function pct(n,total){return total?Math.round(n/total*100):0;}
 function bar(value){const fill=el('span');fill.style.width=`${Math.max(0,Math.min(100,value))}%`;return el('div',{class:'thin-progress'},fill);}
 function heading(title,description,action=null){return el('header',{class:'page-head'},el('div',{},el('h1',{},title),description?el('p',{},description):null),action);}
-function stat(label,value,title=null){return el('div',{class:'stat'},el('div',{},el('div',{class:'stat-label',title},label),el('div',{class:'stat-value'},value)));}
+function stat(label,value,info=null){return el('div',{class:'stat'},el('div',{},el('div',{class:'stat-label'},label,info?infoTip(info):null),el('div',{class:'stat-value'},value)));}
+// One popover lives outside the page flow so that scroll containers such as
+// `.table-wrap` cannot clip it.
+let tipPopover=null,tipOwner=null;
+function closeTip(){
+  if(!tipOwner)return;
+  tipOwner.classList.remove('open');tipOwner.firstChild.setAttribute('aria-expanded','false');tipOwner=null;
+  if(tipPopover)tipPopover.classList.remove('open');
+}
+function openTip(owner,{title,text}){
+  if(!tipPopover){
+    tipPopover=el('div',{class:'info-pop',role:'note'});
+    document.body.append(tipPopover);
+  }
+  if(tipOwner)closeTip();
+  tipPopover.replaceChildren(el('strong',{class:'info-pop-title'},title),el('p',{class:'info-pop-body'},text));
+  tipPopover.classList.add('open');
+  const button=owner.firstChild.getBoundingClientRect();
+  const width=tipPopover.offsetWidth,height=tipPopover.offsetHeight;
+  const left=Math.min(Math.max(8,button.left+button.width/2-width/2),innerWidth-width-8);
+  const below=button.bottom+9,above=button.top-height-9;
+  const top=below+height>innerHeight-8 && above>8 ? above : below;
+  tipPopover.style.left=`${left}px`;tipPopover.style.top=`${top}px`;
+  tipPopover.style.setProperty('--arrow',`${Math.min(Math.max(12,button.left+button.width/2-left),width-12)}px`);
+  tipPopover.classList.toggle('above',top===above);
+  owner.classList.add('open');owner.firstChild.setAttribute('aria-expanded','true');tipOwner=owner;
+}
+function infoTip(info){
+  const tip=el('button',{type:'button',class:'info-button','aria-expanded':'false','aria-label':`Explicație: ${info.title}`},icon('info',12));
+  const wrap=el('span',{class:'info-tip'},tip);
+  const open=()=>openTip(wrap,info);
+  tip.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();tipOwner===wrap?closeTip():open();});
+  tip.addEventListener('keydown',event=>{if(event.key==='Escape'&&tipOwner===wrap){event.stopPropagation();closeTip();}});
+  wrap.addEventListener('pointerenter',()=>{if(tipOwner!==wrap)open();});
+  wrap.addEventListener('pointerleave',()=>{if(tipOwner===wrap)closeTip();});
+  wrap.addEventListener('focusin',()=>{if(tipOwner!==wrap)open();});
+  wrap.addEventListener('focusout',event=>{if(tipOwner===wrap && !wrap.contains(event.relatedTarget))closeTip();});
+  return wrap;
+}
+addEventListener('keydown',event=>{if(event.key==='Escape')closeTip();});
+addEventListener('scroll',closeTip,true);
+addEventListener('resize',closeTip);
 const DUE_LABEL = 'De repetat acum';
-const DUE_TITLE = 'Exerciții (Diagnostic/Interpretare completă) deja făcute care ar trebui repetate pentru a nu uita materia. Timpul după care un exercițiu ar trebui repetat depinde dacă răspunsul tău a fost greșit - 10 min - sau corect - în 1 zi, apoi 3 zile, apoi se dublează (6, 12, 24, 48), până la 90 de zile.';
+const DUE_INFO = {
+  title: 'Ce înseamnă „De repetat acum”',
+  text: 'Exerciții (Diagnostic/Interpretare completă) deja făcute care ar trebui repetate pentru a nu uita materia. Timpul după care un exercițiu ar trebui repetat depinde dacă răspunsul tău a fost greșit - 10 min - sau corect - în 1 zi, apoi 3 zile, apoi se dublează (6, 12, 24, 48), până la 90 de zile.',
+};
+const VERIFIED_INFO = {
+  title: 'Ce înseamnă „cazuri de verificat”',
+  text: 'Exerciții la care ai răspuns, dar încă nu ai comparat răspunsul cu explicația. Deschide cazul și salvează verificarea pentru ca rezultatul să intre în statistici.\n\nCazurile sărite nu sunt numărate.',
+};
 function noPack(){return el('div',{class:'empty-state'},el('div',{class:'round-icon'},icon('book',25)),el('h2',{},'Mai întâi, un pachet.'),el('p',{},'Adaugă materialele tale pentru a începe să studiezi și să exersezi.'),link('Deschide biblioteca','#library','button'));}
 function exerciseLabel(q){return EXERCISE_LABELS[q.kind];}
 function coverageLabel(item){return item.completeness==='diagnosis-only'?'Doar diagnostic':item.completeness==='full'?'Explicație completă':'Explicație parțială';}
@@ -152,7 +200,7 @@ function renderLibrary(main){
   const pack=record.pack,learned=pack.cases.filter(item=>state.visited.includes(visitKey(record,item))).length;
   const { diagnoses, assessed } = progressData(record);
   const { attempts, correct, due } = progressTotals(diagnoses, assessed);
-  main.append(el('div',{class:'stats-row'},stat('Cazuri disponibile',pack.cases.length),stat('Cazuri citite',learned),stat('Diagnostice corecte',attempts?`${pct(correct,attempts)}%`:'-'),stat(DUE_LABEL,due,DUE_TITLE)));
+  main.append(el('div',{class:'stats-row'},stat('Cazuri disponibile',pack.cases.length),stat('Cazuri citite',learned),stat('Diagnostice corecte',attempts?`${pct(correct,attempts)}%`:'-'),stat(DUE_LABEL,due,DUE_INFO)));
   const next=pack.cases.find(item=>!state.visited.includes(visitKey(record,item))) || pack.cases[0];
   main.append(el('section',{class:'hero-pack'},el('div',{class:'hero-copy'},el('h2',{},pack.title),el('p',{},`${pack.cases.length} cazuri, organizate în ${pack.curriculum.chapters.length} capitole.`),el('div',{class:'button-row'},link(['Continuă studiul',icon('arrow',16)],`#case/${next.id}`,'button'),link('Toate cazurile','#cases','button ghost'))),el('a',{href:`#case/${next.id}`,class:'hero-image'},imageThumb(record,next))));
   main.append(el('div',{class:'section-head'},el('h2',{},'Explorează pe capitole')));
@@ -654,7 +702,7 @@ function renderResults(main, record, session) {
     el('span', {}, 'diagnostice corecte')));
   if (scores.length) summary.append(el('div', { class: 'summary-card' },
     el('strong', {}, scoreLabel(assessmentMean(scores))), el('span', {}, 'media notelor')));
-  if (pending) summary.append(el('div', { class: 'summary-card' }, el('strong', {}, pending), el('span', {}, 'cazuri de verificat')));
+  if (pending) summary.append(el('div', { class: 'summary-card' }, el('strong', {}, pending), el('span', { class: 'summary-label' }, 'cazuri de verificat', infoTip(VERIFIED_INFO))));
   if (!verified.length && !scores.length && !pending) summary.append(el('div', { class: 'summary-card' },
     el('strong', {}, '0'), el('span', {}, 'cazuri verificate')));
 
@@ -723,7 +771,7 @@ function renderProgress(main) {
     stat('Cazuri autoevaluate', assessed.length),
     stat('Media ultimelor autoevaluări', mean === null ? '—' : scoreLabel(mean)),
     stat('Diagnostice corecte', attempts ? pct(correct, attempts) + '%' : '—'),
-    stat(DUE_LABEL, due, DUE_TITLE)));
+    stat(DUE_LABEL, due, DUE_INFO)));
 
   const chapterRows = pack.curriculum.chapters.map(chapter => {
     const all = pack.cases.filter(item => item.chapterId === chapter.id);
@@ -739,7 +787,7 @@ function renderProgress(main) {
     el('div', { class: 'table-wrap' }, el('table', { class: 'table' },
       el('thead', {}, el('tr', {}, ...['Capitol', 'Cazuri citite', 'Diagnostice corecte', 'Autoevaluări']
         .map(label => el('th', { scope: 'col' }, label)),
-      el('th', { scope: 'col', title: DUE_TITLE }, DUE_LABEL))),
+      el('th', { scope: 'col' }, DUE_LABEL, infoTip(DUE_INFO)))),
       el('tbody', {}, ...chapterRows)))));
 
   const review = [...diagnoses, ...assessed].filter(row => !row.progress.lastCorrect)
