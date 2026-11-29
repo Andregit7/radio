@@ -1,7 +1,7 @@
 {
   "app": "radioeasy-study",
   "version": "0.5.1",
-  "buildId": "42474d68d0e5",
+  "buildId": "df93b290da4f",
   "files": [
     {
       "path": ".nojekyll",
@@ -75,13 +75,13 @@
     },
     {
       "path": "js/core.js",
-      "bytes": 8349,
-      "sha256": "74ad2d6deb3a23ed9985a04d0c5d8f350ab19538c380cb19304d97e727fa7882"
+      "bytes": 8402,
+      "sha256": "bdbe34e9d827d2d1dacfa3035118bb95b77b2d5363d8d0eb14c90924d4af61cc"
     },
     {
       "path": "js/credits.js",
-      "bytes": 2940,
-      "sha256": "d3869aed67d89b0743d5bbb3ee800298c84a1d6cc823587f4e4b82531a5ae2d0"
+      "bytes": 2736,
+      "sha256": "7d47e08ecd2343a5939e967dff894da02cc58c7cb1bd92d4b5541ead201031d1"
     },
     {
       "path": "js/default-pack.js",
@@ -141,8 +141,8 @@
     {
       "path": "sw.js",
       "bytes": 1868,
-      "sha256": "42bc05ad2811bdd4f971da8d6c036d3d04d63bed2149c04e5594c6365596937e"
+      "sha256": "5aa22aa09ca11a4f1e46810f44bd4d7c3af8fccd6304f58bd1e6e84a9ff7e1a1"
     }
   ],
-  "totalBytes": 318903
+  "totalBytes": 318752
 }

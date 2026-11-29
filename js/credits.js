@@ -2,7 +2,7 @@ import { el, modal } from './dom.js';
 
 export const CREDITS = {
   title: 'Credite',
-  body: 'RadioEasy este un atlas de radiologie pentru studenți la medicină, construit local-first, fără conturi și fără servicii externe. Autor: [numele autorului] — [o scurtă prezentare a autorului se adaugă aici].',
+  body: 'Panait Andrei',
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
