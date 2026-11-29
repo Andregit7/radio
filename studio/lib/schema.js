@@ -389,7 +389,7 @@ export function imageDimensions(data) {
   throw new Error('Imagine PNG/JPEG invalidă sau nesuportată.');
 }
 
-export async function validateFiles(files, onProgress = () => {}) {
+export async function validateFiles(files, onProgress = _p => {}) {
   const map = files instanceof Map ? files : new Map(files.map(f=>[f.name, f.data]));
   requireThat(map.has('pack.json'), 'Lipsește pack.json din rădăcina arhivei.');
   const decode = data => {requireThat(data.byteLength<=LIMITS.json,'Fișierul JSON depășește limita de 3 MiB.');return new TextDecoder('utf-8',{fatal:true}).decode(data);};

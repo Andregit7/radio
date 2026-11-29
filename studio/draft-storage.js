@@ -41,17 +41,17 @@ export function listDraftSummaries(db){
   return transaction(db,['drafts','summaries'],'readonly',async tx=>{
     const rows=await requestValue(tx.objectStore('summaries').getAll());
     const summaries=new Map(rows.map(row=>[row.id,row]));
-    await new Promise((resolve,reject)=>{
+    await /** @type {Promise<void>} */ (new Promise((resolve,reject)=>{
       const request=tx.objectStore('drafts').index('chooser').openKeyCursor();
       request.onerror=()=>reject(request.error);
       request.onsuccess=()=>{
         const cursor=request.result;
         if(!cursor){resolve();return;}
-        const id=cursor.primaryKey,[title,revision]=cursor.key;
+        const id=cursor.primaryKey,[title,revision]=/** @type {any[]} */ (cursor.key);
         if(!summaries.has(id))summaries.set(id,{id,title,revision});
         cursor.continue();
       };
-    });
+    }));
     return [...summaries.values()];
   });
 }

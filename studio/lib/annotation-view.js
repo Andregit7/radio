@@ -244,7 +244,7 @@ export function raiseAnnotations(nodes, isSelected) {
     }
     next = node;
   }
-  if (focused !== document.activeElement && nodes.includes(focused)) focused.focus({ preventScroll: true });
+  if (focused !== document.activeElement && nodes.includes(focused)) /** @type {HTMLElement} */ (focused).focus({ preventScroll: true });
 }
 
 function points(row) { return row.points.map(point => point.map(value => value * 1000).join(',')).join(' '); }
@@ -276,6 +276,7 @@ function markerNode(svg, colour, prefix, strokeWidth) {
   return id;
 }
 
+/** @returns {[string, Record<string, any>]} */
 function geometry(row) {
   if (row.shape === 'ellipse') return ['ellipse', { cx: row.cx * 1000, cy: row.cy * 1000, rx: row.rx * 1000, ry: row.ry * 1000 }];
   if (row.shape === 'rect') return ['rect', { x: row.x * 1000, y: row.y * 1000, width: row.width * 1000, height: row.height * 1000 }];

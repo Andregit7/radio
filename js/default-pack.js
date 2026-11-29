@@ -52,7 +52,7 @@ export function defaultPackAction(manifest, record) {
   return 'update';
 }
 
-async function readLimited(response, limit, onProgress = () => {}) {
+async function readLimited(response, limit, onProgress = _p => {}) {
   const reader = response.body?.getReader();
   requireThat(reader, 'Serverul nu a trimis conținutul așteptat.');
   const chunks = [];
@@ -87,7 +87,7 @@ export async function fetchDefaultPackManifest(base) {
   } finally { clearTimeout(timer); }
 }
 
-export async function downloadDefaultPack(base, manifest, signal, onProgress) {
+export async function downloadDefaultPack(base, manifest, signal, onProgress = _p => {}) {
   const announced = validateDefaultPackManifest(manifest);
   const url = new URL(announced.path, trustedPackBase(base));
   const response = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', signal });

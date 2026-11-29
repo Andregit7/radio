@@ -1,7 +1,7 @@
 {
   "app": "radioeasy-study",
-  "version": "1.0.1",
-  "buildId": "f0e52a9e78a8",
+  "version": "1.0.2",
+  "buildId": "848766e56b02",
   "files": [
     {
       "path": ".nojekyll",
@@ -40,18 +40,18 @@
     },
     {
       "path": "js/annotation-view.js",
-      "bytes": 18064,
-      "sha256": "e2fb7ff4c78cec6622d5f8040fd8ea150018bf10ad4770e3ed5bf2be3d36d97a"
+      "bytes": 18141,
+      "sha256": "e59b3e0dd1484a0f897f9b5ec7ced12723e4a44794201b31d1a1b7707955baf4"
     },
     {
       "path": "js/app.js",
-      "bytes": 94999,
-      "sha256": "10e9489b6d7206764f981530afe871c1faf079b0513a5606cb68d9a11f37d05e"
+      "bytes": 7505,
+      "sha256": "1b875c102a54385bff3cd7d4a35305009b2e098a3184923c0364df099d3b4011"
     },
     {
       "path": "js/appearance.js",
-      "bytes": 9956,
-      "sha256": "0d6d01a0e96476ff11ff6e0998c0aec19ca8fe5b57c8b6c9e22b2a9257757ecb"
+      "bytes": 9997,
+      "sha256": "a761af64499cff9c5231ad694fd25074224fcdbd4733a71dc997709b6cdb5475"
     },
     {
       "path": "js/archive-worker.js",
@@ -60,8 +60,8 @@
     },
     {
       "path": "js/archive.js",
-      "bytes": 1048,
-      "sha256": "cece9152bdef54ca5fe12116fe1af00ffb701b9572bb280b76695fbcdd669966"
+      "bytes": 1058,
+      "sha256": "755a44c881fdc85fa584fb8adf23d7b54390e597ee46fcd303b2f5bd81b7c590"
     },
     {
       "path": "js/case-interpretation.js",
@@ -70,13 +70,13 @@
     },
     {
       "path": "js/catalogue.js",
-      "bytes": 3505,
-      "sha256": "d1e2d80d20141fd1a93bdd69e835e0fd63c76430da13e2b5ab3f433b4bc048f6"
+      "bytes": 3512,
+      "sha256": "94ea7a861a3a94ce4cbcea35166876eb14c6e26eda26f632fa220964d9b5e510"
     },
     {
       "path": "js/core.js",
       "bytes": 9604,
-      "sha256": "b60e371dcbf53ea3a31eb43ac3ebd114a1bd1d26a8e934531c672e4675d2e0ac"
+      "sha256": "95181f14a9d872f959438c791966f3ceea322c97ec7919c4ef7d836684acd667"
     },
     {
       "path": "js/credits.js",
@@ -85,13 +85,13 @@
     },
     {
       "path": "js/default-pack.js",
-      "bytes": 5058,
-      "sha256": "979899c8e6adc7ced226c8da2216dec5654d16915bea6c25e589ad44f9889989"
+      "bytes": 5069,
+      "sha256": "4a9f73a8999ca3a580b2e9e2f8edd46f69b6ab5969f1350f74c295470f975b42"
     },
     {
       "path": "js/dom.js",
-      "bytes": 7318,
-      "sha256": "46f31c50c0866a7bd22ee4bd512819e24effb55811cf2fe505afd4e0847aadc4"
+      "bytes": 7371,
+      "sha256": "5afa8c0a2a097b6d742f002e6cf739c4c76be078e3bf513d7f1f4508374c3fc7"
     },
     {
       "path": "js/exercises.js",
@@ -104,14 +104,19 @@
       "sha256": "fc35c0cb34ec84ea0fa00763c6e9fff8ccfa65908583b7aef5d7af9588057c3f"
     },
     {
+      "path": "js/pack-job.js",
+      "bytes": 2680,
+      "sha256": "c10145c1b1acd333cb7d31e091448197fdb47d2d0cdc8c04254fac65068ebc1c"
+    },
+    {
       "path": "js/schema.js",
       "bytes": 30384,
-      "sha256": "c7c7afa902def4220d420ca1cac45d2d5a20f8f0d44718506f651208979a665b"
+      "sha256": "c89eb434f6d7da9905490437e0b51bcb0c5a278f0fd786e0d844f66a0a5aa11e"
     },
     {
       "path": "js/storage.js",
       "bytes": 33684,
-      "sha256": "5469ccfe54988a52d7e05be2ee93eb508d2ffe2294233b9a65d9bd7cb722b262"
+      "sha256": "f17908ee92a215c986242074a8cd249848dbfe510be5db0f91a971c0881471fa"
     },
     {
       "path": "js/structured.js",
@@ -119,14 +124,44 @@
       "sha256": "681b06bd06c5e6e2f1ce2641764256c22a6c73af225c396ee9ba3ef1f20cdf7d"
     },
     {
+      "path": "js/study-library.js",
+      "bytes": 15349,
+      "sha256": "bbc282453955ede9b205d099404aeddf0f5bc53a54f16befb662d7c37ed042eb"
+    },
+    {
+      "path": "js/study-practice.js",
+      "bytes": 30110,
+      "sha256": "a76803ae7eab5161ccf2044a7e42773b7a9ec7ad353954579b0f25274bb1a85c"
+    },
+    {
+      "path": "js/study-settings.js",
+      "bytes": 24996,
+      "sha256": "8bb759fb10d4c165af4cb069f0595ef46f899cb50b5966d906dec4a91514ab31"
+    },
+    {
+      "path": "js/study-state.js",
+      "bytes": 7761,
+      "sha256": "61b5f73bb6505942e13da9b7d3131f27499e67b0fb21ae5ea55b5f08ca75725c"
+    },
+    {
+      "path": "js/study-ui.js",
+      "bytes": 12391,
+      "sha256": "59d0e0af09d6b3dc2a07eb6a6bfb65aacc865339284003a7b0a5a18fbab563a7"
+    },
+    {
+      "path": "js/sw-client.js",
+      "bytes": 10755,
+      "sha256": "7ead169db7357235dcc1c529b1271a14385eb3365c9243b5b88198543f7e837d"
+    },
+    {
       "path": "js/viewer.js",
-      "bytes": 18716,
-      "sha256": "7f8db59c0ab0b8fd03ba1fd90d0c6b40a99d723272ebd1581c50ec91d04dcfd4"
+      "bytes": 18760,
+      "sha256": "09fe6f8515c51ea8553cc28883929b18ba84c2c0e0718e2bc23917aaf3af8275"
     },
     {
       "path": "js/zip.js",
       "bytes": 7863,
-      "sha256": "051910100be708ce569ac46f55292abc20469a6d9fe5b8b9ec581203a3ca74db"
+      "sha256": "a666ba0112052eac49d9652bf92a2a036e191bcaeba0fb7726b1376cba82542d"
     },
     {
       "path": "manifest.webmanifest",
@@ -140,9 +175,9 @@
     },
     {
       "path": "sw.js",
-      "bytes": 2255,
-      "sha256": "6e8ef30b9a66863b23100a5419ec12177fff174b0b94462df6442277d2362d63"
+      "bytes": 2450,
+      "sha256": "8ceeb458b0b85dfe0b8fc3ed86967b3c006f9bbfb0c19ece7a6c003ab85f976d"
     }
   ],
-  "totalBytes": 362325
+  "totalBytes": 379311
 }

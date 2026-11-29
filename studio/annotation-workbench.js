@@ -1137,7 +1137,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     const { row, box } = gesture;
     clearGesture();
     if (validGeometry(row, box)) {
-      const { id, style, ...geometry } = row;
+      const { id: _id, style, ...geometry } = row;
       suppressMarkClick = true;
       setTimeout(() => { suppressMarkClick = false; }, 0);
       if (redrawId) {

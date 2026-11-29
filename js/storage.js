@@ -23,8 +23,8 @@ function clearRetiredDatabase(){
   retiredDatabaseCleared=true;
   return new Promise(resolve=>{
     let request;
-    try{request=indexedDB.deleteDatabase(RETIRED_DB_NAME);}catch{return resolve();}
-    request.onsuccess=request.onerror=request.onblocked=()=>resolve();
+    try{request=indexedDB.deleteDatabase(RETIRED_DB_NAME);}catch{resolve(undefined);return;}
+    request.onsuccess=request.onerror=request.onblocked=()=>resolve(undefined);
   });
 }
 export async function openDatabase(name=database?.name || DB_NAME, pageUrl=globalThis.location?.href) {
@@ -64,7 +64,7 @@ function collect(readers,onReady){
   }
 }
 function transactionDone(transaction) {
-  return new Promise((resolve,reject)=>{transaction.oncomplete=()=>resolve();transaction.onabort=()=>reject(transaction.error || new Error('Salvarea a fost anulată.'));transaction.onerror=()=>{};});
+  return new Promise((resolve,reject)=>{transaction.oncomplete=()=>resolve(undefined);transaction.onabort=()=>reject(transaction.error || new Error('Salvarea a fost anulată.'));transaction.onerror=()=>{};});
 }
 // Deleting by primary-key range avoids `getAllKeys(undefined)`, which matches every row.
 function deleteTokenAssets(assets,token){
@@ -172,7 +172,7 @@ export async function packAssets(record) {
 // The previous pack remains intact when any write fails or quota is exceeded.
 // `guard.expectedToken` pins the version the user saw; `null` expects no installed copy.
 // `options.select` names the installation the caller wants active after the commit.
-export async function installPacks(prepared,learning=null,hosted=null,{expectedToken,select=null}={}) {
+export async function installPacks(prepared,learning=null,hosted=null,{expectedToken=undefined,select=null}={}) {
   requireThat(!hosted || (prepared.length===1 && /^[a-f0-9]{64}$/.test(hosted.sha256)),'Pachet oficial invalid.');
   for(const candidate of prepared)requireThat(!candidate.localId || (!hosted && isRestoredPackId(candidate.localId,candidate.pack.id)),
     'Identificare locală de pachet invalidă.');
@@ -184,8 +184,8 @@ export async function installPacks(prepared,learning=null,hosted=null,{expectedT
     ['revision',meta.get(SESSION_STAMP_KEY)]],state=>{
     try{
       let sessionCleared=false,clearedRevision=null;
-      for(const [index,id] of ids.entries()){
-        const candidate=prepared[index],old=state.packs.find(row=>row.id===id);
+      for(const id of ids){
+        const old=state.packs.find(row=>row.id===id);
         if(hosted)requireThat((old?.token ?? null)===hosted.expectedToken,'Pachetul local s-a schimbat. Verifică din nou actualizările.');
         if(expectedToken!==undefined)requireThat((old?.token ?? null)===expectedToken,
           'Materialul s-a schimbat între timp. Reîncarcă pagina și încearcă din nou.');
@@ -441,7 +441,7 @@ export async function learningSnapshot(records) {
 // Restores a full backup: allocation, learning merge, material, selection and
 // session reconciliation all commit in one transaction. Everything asynchronous
 // (ZIP decoding, image hashing) has already happened before this call.
-export async function restoreStudyBackup(entries, incoming, preflight=()=>{}) {
+export async function restoreStudyBackup(entries, incoming, preflight=_prepared=>{}) {
   const db=await openDatabase(),tx=db.transaction(['packs','assets','meta'],'readwrite'),done=transactionDone(tx);
   const packs=tx.objectStore('packs'),assets=tx.objectStore('assets'),meta=tx.objectStore('meta');
   const readers=[['packs',packs.getAll()],['session',meta.get('session')],['activeId',meta.get('activeId')],

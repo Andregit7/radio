@@ -1,7 +1,7 @@
 import { el, button, icon } from './dom.js';
 import { searchCatalogue } from './core.js';
 let instance=0;
-export function catalogueSelector(pack,{chapterIds=[],selected=[],multiple=false,onChange=()=>{},disabled=false}={}){
+export function catalogueSelector(pack,{chapterIds=[],selected=[],multiple=false,onChange=_selected=>{},disabled=false}={}){
   const uid=`catalogue-${++instance}`,collapsed=new Set(),selection=new Set(selected);
   const input=el('input',{type:'search',class:'catalogue-input',id:`${uid}-query`,placeholder:'Caută un diagnostic…',autocomplete:'off',spellcheck:'false',disabled,'aria-describedby':`${uid}-hint`});
   const count=el('span',{class:'result-count',role:'status','aria-live':'polite'});

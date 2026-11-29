@@ -26,9 +26,9 @@ export function radiographTools(stage, { canZoom, zoom, onMarksChange, buttonCla
 
 // `loadAsset(path)` is supplied by each host: Study reads IndexedDB, Studio reads
 // its draft, the browser harness reads fixtures. The viewer stays host-neutral.
-export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=()=>{}, exercise=null, comparisons=[], compact=false,
-  mode='fit', onModeChange=()=>{}, loadAsset,
-  initialImageId, initialComparisonId, singleImageId, initiallyHidden=false }={}) {
+export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=_id=>{}, exercise=null, comparisons=[], compact=false,
+  mode='fit', onModeChange=_mode=>{}, loadAsset=undefined,
+  initialImageId=undefined, initialComparisonId=undefined, singleImageId=undefined, initiallyHidden=false }={}) {
   if (typeof loadAsset !== 'function') throw new Error('Vizualizatorul are nevoie de un încărcător de imagini.');
   const primary = caseData.images.filter(image => image.role !== 'comparison');
   const singleImage=caseData.images.find(row=>row.id===singleImageId);

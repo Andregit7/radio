@@ -46,7 +46,7 @@ export function inspectZip(buffer) {
   return {bytes,entries};
 }
 
-export async function readZip(buffer,onProgress=()=>{}) {
+export async function readZip(buffer,onProgress=_p=>{}) {
   const {bytes,entries}=inspectZip(buffer), files=[];
   let actualTotal=0;
   for(const entry of entries) {
@@ -74,7 +74,7 @@ export async function readZip(buffer,onProgress=()=>{}) {
 
 // Write ordinary uncompressed ZIPs. Images are already compressed; stored ZIPs
 // avoid extra CPU/RAM and remain compatible with older browsers and desktop tools.
-export async function writeZip(files,onProgress=()=>{}) {
+export async function writeZip(files,onProgress=_p=>{}) {
   requireThat(files.length>0 && files.length<=LIMITS.entries,'Prea multe fișiere pentru un singur backup.');
   const chunks=[],central=[];let offset=0,total=0;
   const names=new Set();

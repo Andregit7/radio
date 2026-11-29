@@ -175,7 +175,7 @@ function applyTheme(){
   for(const control of document.querySelectorAll('.theme-control')){
     const select=control.querySelector('select');
     if(select)select.value=preference;
-    const box=control.querySelector('.theme-control-animations input');
+    const box=/** @type {HTMLInputElement | null} */ (control.querySelector('.theme-control-animations input'));
     if(box)box.checked=animations;
   }
 }

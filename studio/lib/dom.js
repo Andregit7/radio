@@ -39,14 +39,14 @@ export function icon(name,size=20){
     grip:['M9 7h.01','M15 7h.01','M9 12h.01','M15 12h.01','M9 17h.01','M15 17h.01'],
   };
   const node=document.createElementNS('http://www.w3.org/2000/svg','svg');
-  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))node.setAttribute(k,v);
+  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))node.setAttribute(k,String(v));
   for(const d of paths[name] || paths.info){const p=document.createElementNS(node.namespaceURI,'path');p.setAttribute('d',d);node.append(p);}return node;
 }
 let toastTimer;
 export function toast(message,error=false){const target=document.getElementById('notice');target.textContent=message;target.className=`toast visible ${error?'error':''}`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>target.classList.remove('visible'),5500);}
 const modalCleanup=new WeakMap();
-export function modal(title,body,actions=[],{stacked=false,className='',onDispose}={}){
-  const dialog=stacked?el('dialog'):document.getElementById('modal');
+export function modal(title,body,actions=[],{stacked=false,className='',onDispose=undefined}={}){
+  const dialog=/** @type {HTMLDialogElement} */ (stacked?el('dialog'):document.getElementById('modal'));
   modalCleanup.get(dialog)?.();
   const dispose=()=>{
     dialog.removeEventListener('close',closed);
