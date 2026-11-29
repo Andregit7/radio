@@ -1,4 +1,4 @@
-import { searchCatalogue, caseTitle, diagnosisRank } from './lib/core.js';
+import { SECTION_LABELS, searchCatalogue, caseTitle, diagnosisRank } from './lib/core.js';
 import { LIMITS, validateFiles, validatePack, parseJSON } from './lib/schema.js';
 import { packWithoutAnswerBanks } from './lib/pack-compat.js';
 import {
@@ -80,9 +80,10 @@ export function sanitiseForExport(pack) {
     for (const row of differentials?.items || []) {
       if (row.targetCaseId && (!caseIndex.has(row.targetCaseId) || row.targetCaseId === item.id)) delete row.targetCaseId;
     }
-    item.completeness = item.sections.every(section => section.items.length)
+    const presentSections = item.sections.filter(section => section.items.length);
+    item.completeness = Object.keys(SECTION_LABELS).every(id => presentSections.some(section => section.id === id))
       ? 'full'
-      : item.sections.filter(section => section.items.length).every(section => section.id === 'diagnosis')
+      : presentSections.length > 0 && presentSections.every(section => section.id === 'diagnosis')
         ? 'diagnosis-only'
         : 'partial';
     if (item.comparisons?.length || item.images.some(image => image.role === 'comparison') ||
@@ -122,7 +123,8 @@ export function placeholderTitle(draft, editorPreferences, item) {
   if (index < 0) return false;
   const number = String(index + 1).padStart(2, '0');
   const prefixes = new Set([caseNaming(editorPreferences).prefix.trim() || 'Cazul', 'Cazul']);
-  return [...prefixes].some(prefix => item.title === `${prefix} ${number}`);
+  return [...prefixes].some(prefix => item.title === `${prefix} ${number}` ||
+    (item.title.startsWith(`${prefix} `) && /^\d{2,}$/.test(item.title.slice(prefix.length + 1))));
 }
 
 export function renameCaseByDiagnosis(draft, editorPreferences, item) {
@@ -153,6 +155,12 @@ export function confirmDestructive({ key, title, message, label, iconName = 'tra
     try { skip = localStorage.getItem(key) === 'off'; } catch {}
     if (skip) { resolve(true); return; }
     let answer = false;
+    let settled = false;
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
     const box = /** @type {HTMLInputElement} */ (el('input', { type: 'checkbox' }));
     const dialog = modal(title,
       el('div', { class: 'studio-confirm' }, el('p', {}, message),
@@ -164,8 +172,8 @@ export function confirmDestructive({ key, title, message, label, iconName = 'tra
           try { localStorage.setItem(key, box.checked ? 'off' : 'on'); } catch {}
           dialog.close();
         }, `button ${iconName === 'trash' ? 'danger' : 'secondary'}`),
-      ]);
-    dialog.addEventListener('close', () => resolve(answer), { once: true });
+      ], { onDispose: () => finish(answer) });
+    dialog.addEventListener('close', () => finish(answer), { once: true });
   });
 }
 
@@ -195,7 +203,7 @@ export async function checkCoursePack(db, getOfficialPack, setOfficialPack) {
   if (!manifest) return 'Pachetul de curs nu este disponibil pentru descărcare.';
   if (!defaultPackAction(manifest, getOfficialPack())) return 'Pachetul de curs este la zi.';
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LIMITS ? 120000 : 120000);
+  const timer = setTimeout(() => controller.abort(), 120000);
   let file;
   try { file = await downloadDefaultPack(base, manifest, controller.signal); }
   finally { clearTimeout(timer); }

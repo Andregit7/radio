@@ -22,20 +22,46 @@ export function syncChapterLabel(id, label) {
   }
 }
 
-export function editableField(ctx, label, value, apply, { textarea = false, help = '', controlId = null } = {}) {
+function syncCaseTitle(id, title) {
+  const label = title || 'Caz fără titlu';
+  for (const node of document.querySelectorAll(`[data-case-title="${id}"]`)) node.textContent = label;
+}
+
+function syncPackTitle(title) {
+  const heading = document.querySelector('.studio-workspace-pack strong');
+  if (heading) {
+    heading.textContent = title || 'Pachet fără titlu';
+    heading.setAttribute('title', title || '');
+  }
+}
+
+export function editableField(ctx, label, value, apply, { textarea = false, help = '', controlId = null, maxlength = undefined, validate = null } = {}) {
+  const errorNode = validate ? el('small', { class: 'studio-field-error', role: 'status' }) : null;
+  const check = text => {
+    if (!validate || !errorNode) return;
+    const message = validate(text) || '';
+    errorNode.textContent = message;
+    errorNode.hidden = !message;
+    input.classList.toggle('studio-field-invalid', Boolean(message));
+    input.setAttribute('aria-invalid', message ? 'true' : 'false');
+  };
   const input = el(textarea ? 'textarea' : 'input', {
     ...(textarea ? {} : { type: 'text' }),
     value,
+    maxlength,
     'data-field-id': controlId,
     oninput: event => {
       if (!ctx.draft) return;
+      const next = /** @type {HTMLInputElement} */ (event.target).value;
       ctx.undo.snapshotFor(controlId || `field:${label}`, ctx.draft);
-      apply(/** @type {HTMLInputElement} */ (event.target).value);
+      apply(next);
+      check(next);
       ctx.changed();
     },
     onblur: () => ctx.undo.resetEditGroup(),
   });
-  return el('label', { class: 'studio-field' }, el('span', {}, label), input, help ? el('small', { class: 'field-help' }, help) : null);
+  check(value);
+  return el('label', { class: 'studio-field' }, el('span', {}, label), input, errorNode, help ? el('small', { class: 'field-help' }, help) : null);
 }
 
 export function selectField(label, rows, value, onChange) {
@@ -139,8 +165,17 @@ export function renderCaseNotes(ctx, item, { observationControls, removeObservat
     open: state.caseDetailsOpen,
     ontoggle: event => { state.caseDetailsOpen = /** @type {HTMLDetailsElement} */ (event.target).open; },
   }, el('summary', {}, 'Detalii caz'),
-  editableField(ctx, 'Numele cazului', item.title, value => { item.title = value; }, { controlId: `case-title:${item.id}` }),
-  selectField('Capitol', ctx.draft.pack.curriculum.chapters, item.chapterId, value => ctx.changeCase(c => { c.chapterId = value; })),
+  editableField(ctx, 'Numele cazului', item.title, value => {
+    item.title = value;
+    syncCaseTitle(item.id, value);
+    const pic = document.querySelector('.studio-workbench-canvas img');
+    if (pic && !ctx.caseView().comparisonId) pic.setAttribute('alt', `Radiografie: ${value}`);
+  }, { controlId: `case-title:${item.id}`, maxlength: 200 }),
+  selectField('Capitol', ctx.draft.pack.curriculum.chapters, item.chapterId, value => {
+    ctx.changeCase(c => { c.chapterId = value; });
+    (ctx.editorPreferences.chapters ??= {})[value] = true;
+    ctx.renderCaseList?.();
+  }),
   positiveDiagnosisField(ctx, item),
   el('p', { class: 'studio-note' }, 'Adaugă sau redenumește diagnosticele din fila „Diagnostice”. Scrie explicațiile în notițele cazului. În Study, fiecare notiță poate fi autoevaluată separat.')));
 
@@ -151,6 +186,7 @@ export function renderCaseNotes(ctx, item, { observationControls, removeObservat
     for (const entry of section.items) {
       const input = el('textarea', {
         value: entry.text,
+        maxlength: 20000,
         'aria-label': labelText,
         oninput: event => {
           ctx.undo.snapshotFor(`note:${entry.id}`, ctx.draft);
@@ -181,12 +217,22 @@ export function renderCaseNotes(ctx, item, { observationControls, removeObservat
         observationControls(entry),
         el('div', { class: 'studio-observation-tools' },
           button(icon('close', 13), () => {
-            ctx.changeCase(c => {
-              section.items = section.items.filter(p => p.id !== entry.id);
-              c.annotations = c.annotations.filter(row => row.itemId !== entry.id);
-            });
-            removeObservation(entry.id);
-            ctx.render();
+            const linkedCount = (item.annotations || []).filter(row => row.itemId === entry.id).length;
+            const performDelete = () => {
+              ctx.changeCase(c => {
+                section.items = section.items.filter(p => p.id !== entry.id);
+                c.annotations = c.annotations.filter(row => row.itemId !== entry.id);
+              });
+              removeObservation(entry.id);
+              ctx.render();
+            };
+            if (!linkedCount) { performDelete(); return; }
+            const dialog = modal('Ștergi observația?',
+              el('p', { class: 'modal-body' }, `Această observație are ${linkedCount === 1 ? '1 reper vizual legat' : `${linkedCount} repere vizuale legate`}. Ștergerea ei elimină și reperele legate.`),
+              [
+                button('Renunță', () => dialog.close(), 'button secondary'),
+                button('Șterge observația', () => { dialog.close(); performDelete(); }, 'button danger'),
+              ]);
           }, 'icon-button studio-remove-observation', { 'aria-label': 'Șterge notița' }),
           button(icon('grip', 22), null, 'icon-button studio-drag-observation', {
             'aria-label': 'Mută observația',
@@ -251,14 +297,16 @@ function observationReorder(group, onReorder) {
   function animate() {
     if (!group.isConnected) { finish(false); return; }
     const { x, y, scroller } = drag;
-    const pane = scroller.getBoundingClientRect();
-    const section = group.getBoundingClientRect();
-    const top = Math.max(pane.top, 0);
-    const bottom = Math.min(pane.bottom, window.innerHeight);
-    const edge = 32;
-    if (x >= section.left && x <= section.right && y >= top && y <= bottom) {
-      if (y < top + edge && section.top < top) scroller.scrollTop -= Math.ceil((top + edge - y) / 3);
-      else if (y > bottom - edge && section.bottom > bottom) scroller.scrollTop += Math.ceil((y - bottom + edge) / 3);
+    if (scroller) {
+      const pane = scroller.getBoundingClientRect();
+      const section = group.getBoundingClientRect();
+      const top = Math.max(pane.top, 0);
+      const bottom = Math.min(pane.bottom, window.innerHeight);
+      const edge = 32;
+      if (x >= section.left && x <= section.right && y >= top && y <= bottom) {
+        if (y < top + edge && section.top < top) scroller.scrollTop -= Math.ceil((top + edge - y) / 3);
+        else if (y > bottom - edge && section.bottom > bottom) scroller.scrollTop += Math.ceil((y - bottom + edge) / 3);
+      }
     }
     place();
     frame = requestAnimationFrame(animate);
@@ -349,7 +397,7 @@ export function renderCatalogue(ctx, work) {
   const chapters = pack.curriculum.chapters;
   work.append(el('div', { class: 'studio-title' }, el('h1', {}, 'Catalogul de diagnostice'), badge(`${pack.diagnoses.length} INTRĂRI`)),
     el('p', { class: 'studio-note' }, 'Asociază diagnosticele din catalog cu cazurile. În Study, studenții le văd ca referință când își verifică răspunsul.'));
-  const name = /** @type {HTMLInputElement} */ (el('input', { type: 'text', placeholder: 'Denumirea completă', 'aria-label': 'Diagnostic nou' }));
+  const name = /** @type {HTMLInputElement} */ (el('input', { type: 'text', maxlength: 400, placeholder: 'Denumirea completă', 'aria-label': 'Diagnostic nou' }));
   const chapter = /** @type {HTMLSelectElement} */ (el('select', { 'aria-label': 'Capitolul diagnosticului' }, ...chapters.map(c => el('option', { value: c.id }, c.label))));
   work.append(el('section', { class: 'studio-form-section' }, el('h2', {}, 'Diagnostic nou'),
     el('label', { class: 'studio-field' }, el('span', {}, 'Denumire'), name),
@@ -358,7 +406,7 @@ export function renderCatalogue(ctx, work) {
       const label = name.value.trim();
       if (!label) { toast('Completează denumirea.', true); return; }
       if (pack.diagnoses.some(d => normalise(d.label) === normalise(label))) { toast('Diagnosticul există deja în catalog.', true); return; }
-      if (!chapter.value) { toast('Adaugă un capitol în fila „Programa”.', true); return; }
+      if (!chapter.value) { toast('Adaugă un capitol în fila „Programă”.', true); return; }
       const diagnosis = { id: uid('diagnosis'), label, chapterIds: [chapter.value] };
       ctx.remember();
       pack.diagnoses.push(diagnosis);
@@ -369,6 +417,21 @@ export function renderCatalogue(ctx, work) {
     })));
 
   const list = el('div', { class: 'studio-panel-list' });
+  const filterQuery = ctx.editorPreferences.catalogueQuery || '';
+  const filterInput = /** @type {HTMLInputElement} */ (el('input', {
+    type: 'search',
+    class: 'studio-catalogue-search',
+    placeholder: 'Caută în catalogul de diagnostice…',
+    'aria-label': 'Caută în catalogul de diagnostice',
+    value: filterQuery,
+    oninput: () => {
+      ctx.editorPreferences.catalogueQuery = filterInput.value;
+      paintCatalogue();
+    },
+  }));
+  if (pack.diagnoses.length > 6) {
+    work.append(el('div', { class: 'studio-field' }, filterInput));
+  }
   const inputsByDiagnosis = new Map();
   const rowsByChapter = new Map();
   const pendingReorder = new Set();
@@ -380,14 +443,16 @@ export function renderCatalogue(ctx, work) {
     reorderFrame = requestAnimationFrame(() => {
       reorderFrame = 0;
       if (pointerDown || !list.isConnected) return;
-      for (const group of diagnosisGroups(pack)) {
-        const { content, rows } = rowsByChapter.get(group.id);
+      for (const group of diagnosisGroups(pack, ctx.editorPreferences.catalogueQuery || '')) {
+        const entry = rowsByChapter.get(group.id);
+        if (!entry) continue;
+        const { content, rows } = entry;
         let next = null;
         for (let index = group.items.length - 1; index >= 0; index--) {
           const itemId = group.items[index].id;
           const row = rows.get(itemId);
-          if (pendingReorder.has(itemId) && row.nextElementSibling !== next) content.insertBefore(row, next);
-          next = row;
+          if (row && pendingReorder.has(itemId) && row.nextElementSibling !== next) content.insertBefore(row, next);
+          if (row) next = row;
         }
       }
       pendingReorder.clear();
@@ -410,55 +475,77 @@ export function renderCatalogue(ctx, work) {
     }
   });
 
-  for (const group of diagnosisGroups(pack)) {
-    const content = el('div', { class: 'diagnosis-chapter-content' });
-    const rows = new Map();
-    rowsByChapter.set(group.id, { content, rows });
-    for (const diagnosis of group.items) {
-      const nameField = editableField(ctx, 'Denumire completă', diagnosis.label, value => {
-        diagnosis.label = value;
-        for (const other of inputsByDiagnosis.get(diagnosis.id)) if (other !== input) other.value = value;
-      }, { controlId: diagnosis.id });
-      const input = /** @type {HTMLInputElement} */ (nameField.querySelector('input'));
-      if (!inputsByDiagnosis.has(diagnosis.id)) inputsByDiagnosis.set(diagnosis.id, []);
-      inputsByDiagnosis.get(diagnosis.id).push(input);
-      input.addEventListener('change', () => {
-        pendingReorder.add(diagnosis.id);
-        scheduleReorder();
-      });
-      const row = el('section', { class: 'studio-catalogue-row' }, nameField,
-        el('div', { class: 'studio-checks studio-catalogue-tools' }, ...chapters.map(c => {
-          const chapterIds = diagnosis.chapterIds ?? [];
-          const checkbox = /** @type {HTMLInputElement} */ (el('input', {
-            type: 'checkbox',
-            checked: chapterIds.includes(c.id),
-            onchange: () => {
-              if (!checkbox.checked && chapterIds.length <= 1) {
-                checkbox.checked = true;
-                toast('Diagnosticul are nevoie de cel puțin un capitol.', true);
-                return;
-              }
-              ctx.remember();
-              diagnosis.chapterIds = checkbox.checked ? [...chapterIds, c.id] : chapterIds.filter(id => id !== c.id);
-              ctx.changed();
-              ctx.render();
-            },
-          }));
-          return el('label', {}, checkbox, c.label);
-        }), button([icon('trash', 14), 'Șterge diagnosticul'], () => ctx.actions.deleteDiagnosis(diagnosis), 'button ghost studio-danger-text')));
-      rows.set(diagnosis.id, row);
-      content.append(row);
+  function paintCatalogue() {
+    list.replaceChildren();
+    inputsByDiagnosis.clear();
+    rowsByChapter.clear();
+    const query = (ctx.editorPreferences.catalogueQuery || '').trim();
+    const groups = diagnosisGroups(pack, query);
+    if (!groups.length && query) {
+      list.append(el('p', { class: 'studio-note', role: 'status' }, 'Niciun diagnostic nu corespunde căutării.'));
+      return;
     }
-    list.append(diagnosisChapter(group, content, {
-      open: !collapsed.has(group.id),
-      onToggle: event => {
-        const target = /** @type {HTMLDetailsElement} */ (event.target);
-        if (!target.isConnected) return;
-        if (target.open) collapsed.delete(group.id);
-        else collapsed.add(group.id);
-      },
-    }));
+    for (const group of groups) {
+      const content = el('div', { class: 'diagnosis-chapter-content' });
+      const rows = new Map();
+      rowsByChapter.set(group.id, { content, rows });
+      for (const diagnosis of group.items) {
+        const nameField = editableField(ctx, 'Denumire completă', diagnosis.label, value => {
+          diagnosis.label = value;
+          for (const other of inputsByDiagnosis.get(diagnosis.id) || []) if (other !== input) other.value = value;
+        }, {
+          controlId: diagnosis.id,
+          maxlength: 400,
+          validate: value => {
+            if (!value.trim()) return 'Denumirea diagnosticului este obligatorie.';
+            if (pack.diagnoses.some(other => other.id !== diagnosis.id && normalise(other.label) === normalise(value))) {
+              return 'Există deja un diagnostic cu această denumire.';
+            }
+            return '';
+          },
+        });
+        const input = /** @type {HTMLInputElement} */ (nameField.querySelector('input'));
+        if (!inputsByDiagnosis.has(diagnosis.id)) inputsByDiagnosis.set(diagnosis.id, []);
+        inputsByDiagnosis.get(diagnosis.id).push(input);
+        input.addEventListener('change', () => {
+          pendingReorder.add(diagnosis.id);
+          scheduleReorder();
+        });
+        const row = el('section', { class: 'studio-catalogue-row' }, nameField,
+          el('div', { class: 'studio-checks studio-catalogue-tools' }, ...chapters.map(c => {
+            const chapterIds = diagnosis.chapterIds ?? [];
+            const checkbox = /** @type {HTMLInputElement} */ (el('input', {
+              type: 'checkbox',
+              checked: chapterIds.includes(c.id),
+              onchange: () => {
+                if (!checkbox.checked && chapterIds.length <= 1) {
+                  checkbox.checked = true;
+                  toast('Diagnosticul are nevoie de cel puțin un capitol.', true);
+                  return;
+                }
+                ctx.remember();
+                diagnosis.chapterIds = checkbox.checked ? [...chapterIds, c.id] : chapterIds.filter(id => id !== c.id);
+                ctx.changed();
+                ctx.render();
+              },
+            }));
+            return el('label', {}, checkbox, c.label);
+          }), button([icon('trash', 14), 'Șterge diagnosticul'], () => ctx.actions.deleteDiagnosis(diagnosis), 'button ghost studio-danger-text')));
+        rows.set(diagnosis.id, row);
+        content.append(row);
+      }
+      list.append(diagnosisChapter(group, content, {
+        open: Boolean(query) || !collapsed.has(group.id),
+        onToggle: event => {
+          const target = /** @type {HTMLDetailsElement} */ (event.target);
+          if (!target.isConnected || query) return;
+          if (target.open) collapsed.delete(group.id);
+          else collapsed.add(group.id);
+        },
+      }));
+    }
   }
+  paintCatalogue();
   work.append(list);
 }
 
@@ -466,21 +553,23 @@ export function renderCurriculum(ctx, work) {
   const pack = ctx.draft.pack;
   work.append(el('div', { class: 'studio-title' }, el('h1', {}, 'Pachet & programă')));
   const form = el('div', { class: 'studio-main-form' }, el('section', { class: 'studio-form-section' },
-    editableField(ctx, 'Numele pachetului', pack.title || '', value => { pack.title = value; }),
+    editableField(ctx, 'Numele pachetului', pack.title || '', value => { pack.title = value; syncPackTitle(value); },
+      { maxlength: 200, validate: value => value.trim() ? '' : 'Numele pachetului este obligatoriu.' }),
     editableField(ctx, 'Versiunea pachetului', pack.revision || '', value => { pack.revision = value; },
-      { help: 'La publicarea unei corecturi, schimbă versiunea. Identificatorii cazurilor rămân stabili.' }),
-    editableField(ctx, 'Descriere', pack.description || '', value => { pack.description = value; }, { textarea: true }),
-    editableField(ctx, 'Materia / programa', pack.curriculum.title || '', value => { pack.curriculum.title = value; }),
-    editableField(ctx, 'Ediție / an universitar', pack.curriculum.edition || '', value => { pack.curriculum.edition = value; }),
+      { maxlength: 60, help: 'La publicarea unei corecturi, schimbă versiunea. Identificatorii cazurilor rămân stabili.',
+        validate: value => value.trim() ? '' : 'Versiunea pachetului este obligatorie.' }),
+    editableField(ctx, 'Descriere', pack.description || '', value => { pack.description = value; }, { textarea: true, maxlength: 3000 }),
+    editableField(ctx, 'Materia / programa', pack.curriculum.title || '', value => { pack.curriculum.title = value; }, { maxlength: 200 }),
+    editableField(ctx, 'Ediție / an universitar', pack.curriculum.edition || '', value => { pack.curriculum.edition = value; }, { maxlength: 100 }),
     editableField(ctx, 'Sursa și dreptul de distribuire', pack.source?.note || '',
       value => { (pack.source ??= { document: '', note: '' }).note = value; },
-      { textarea: true, help: 'Pachetul și aplicația au distribuții separate. Include doar imagini și texte pe care le poți distribui.' }),
+      { textarea: true, maxlength: 3000, help: 'Pachetul și aplicația au distribuții separate. Include doar imagini și texte pe care le poți distribui.' }),
     el('p', { class: 'studio-note' }, `Identificator stabil: ${pack.id}`)));
 
   const chapters = el('section', { class: 'studio-form-section' }, el('h2', {}, 'Capitole'));
   for (const chapter of pack.curriculum.chapters) {
     chapters.append(el('div', { class: 'studio-entity-row' },
-      editableField(ctx, 'Titlul capitolului', chapter.label, value => { chapter.label = value; syncChapterLabel(chapter.id, value); }, { controlId: chapter.id }),
+      editableField(ctx, 'Titlul capitolului', chapter.label, value => { chapter.label = value; syncChapterLabel(chapter.id, value); }, { controlId: chapter.id, maxlength: 120 }),
       button(icon('trash', 16), () => ctx.actions.deleteChapter(chapter), 'icon-button studio-danger-icon',
         { 'aria-label': `Șterge capitolul ${chapter.label || ''}`, title: 'Șterge capitolul' })));
   }
@@ -499,7 +588,7 @@ export function renderCurriculum(ctx, work) {
   for (const scope of pack.curriculum.scopes || []) {
     form.append(el('section', { class: 'studio-scope' },
       el('div', { class: 'studio-entity-row' },
-        editableField(ctx, 'Numele evaluării', scope.label, value => { scope.label = value; }, { controlId: scope.id }),
+        editableField(ctx, 'Numele evaluării', scope.label, value => { scope.label = value; }, { controlId: scope.id, maxlength: 160 }),
         button(icon('trash', 16), () => ctx.actions.deleteScope(scope), 'icon-button studio-danger-icon',
           { 'aria-label': `Șterge domeniul ${scope.label || ''}`, title: 'Șterge domeniul' })),
       el('div', { class: 'studio-checks' }, ...pack.curriculum.chapters.map(c => {

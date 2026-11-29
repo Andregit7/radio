@@ -32,7 +32,10 @@ export async function openStudioDatabase(){
     db.createObjectStore('summaries',{keyPath:'id'});
     db.createObjectStore('assets',{keyPath:['draftId','path']}).createIndex('draftId','draftId');
   };
-  const db=await requestValue(request);
+  const db=await Promise.race([
+    requestValue(request),
+    new Promise((_,reject)=>setTimeout(()=>reject(new Error('Stocarea Studio este blocată. Închide celelalte file RadioEasy Studio și încearcă din nou.')),5000)),
+  ]);
   db.onversionchange=()=>db.close();
   return db;
 }

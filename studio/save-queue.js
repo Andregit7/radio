@@ -92,10 +92,20 @@ export function createSaveQueue({
   function markClean(id, persisted) {
     const state = stateFor(id);
     state.deleted = false;
-    if (persisted && !state.inFlight) {
-      state.dirty = 0;
-      state.committed = 0;
+    if (persisted) {
+      if (!state.inFlight) {
+        state.dirty = 0;
+        state.committed = 0;
+      } else {
+        state.dirty = state.committed;
+      }
     }
+  }
+
+  function hasUnsaved(id) {
+    if (!id || !saveState.has(id)) return false;
+    const state = saveState.get(id);
+    return !state.deleted && (state.committed < state.dirty || Boolean(state.inFlight));
   }
 
   function markDeleted(id) {
@@ -105,7 +115,7 @@ export function createSaveQueue({
     state.committed = state.dirty;
   }
 
-  return { stateFor, clearTimer, touch, saveNow, flushSaves, markClean, markDeleted };
+  return { stateFor, clearTimer, touch, saveNow, flushSaves, markClean, hasUnsaved, markDeleted };
 }
 
 /**

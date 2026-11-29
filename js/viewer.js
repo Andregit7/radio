@@ -39,8 +39,9 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
   const regionLabels=new Map((exercise?.regions || []).map(region=>[region.annotationId,region.label]));
   let image=images.find(row=>row.id===initialImageId) || images[0],url,disposed=false,zoom=1,showAll=allowAnnotations&&!initiallyHidden,loadId=0;
   let activeItem=null,activeAnnotation=null;
-  let displayMode=viewerMode(mode),naturalWidth=0,naturalHeight=0,appliedWidth=0,appliedHeight=0,resizeObserver=null,pan=null;
+  let displayMode=viewerMode(mode),naturalWidth=0,naturalHeight=0,appliedWidth=0,appliedHeight=0,resizeObserver=null,pan=null,pinch=null;
   let labelWidth=0,labelHeight=0;
+  const pointers=new Map();
   const marks=[];
   const picture=el('img',{class:'radiograph',alt:`Radiografie: ${caseData.title}`,draggable:'false'});
   const overlay=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -120,12 +121,32 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
   }
 
   function endPan(event){
+    if(event){
+      pointers.delete(event.pointerId);
+      if(pointers.size<2 && pinch){pinch=null;stage.classList.remove('pinching');}
+    }
     if(!pan || (event && event.pointerId!==pan.id))return;
     const id=pan.id;pan=null;stage.classList.remove('panning');
     try{if(stage.hasPointerCapture(id))stage.releasePointerCapture(id);}catch{}
   }
   stage.addEventListener('pointerdown',event=>{
-    if(!event.isPrimary || event.button!==0 || disposed)return;
+    if(disposed)return;
+    if(event.pointerType==='touch'){
+      pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      if(pointers.size===2 && naturalWidth){
+        endPan();
+        const [a,b]=[...pointers.values()];
+        const dist=Math.hypot(b.x-a.x,b.y-a.y);
+        if(dist>4){
+          pinch={dist,midX:(a.x+b.x)/2,midY:(a.y+b.y)/2};
+          stage.classList.add('pinching');
+          try{stage.setPointerCapture(event.pointerId);}catch{}
+          event.preventDefault();
+          return;
+        }
+      }
+    }
+    if(!event.isPrimary || event.button!==0)return;
     if(event.target?.closest?.('.annotation'))return;
     if(!overflowing())return;
     pan={id:event.pointerId,x:event.clientX,y:event.clientY,left:stage.scrollLeft,top:stage.scrollTop};
@@ -134,6 +155,19 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     event.preventDefault();
   });
   stage.addEventListener('pointermove',event=>{
+    if(pointers.has(event.pointerId))pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+    if(pinch && pointers.size===2){
+      const [a,b]=[...pointers.values()];
+      const dist=Math.hypot(b.x-a.x,b.y-a.y),midX=(a.x+b.x)/2,midY=(a.y+b.y)/2;
+      if(dist>4 && pinch.dist>4){
+        stage.scrollLeft-=midX-pinch.midX;
+        stage.scrollTop-=midY-pinch.midY;
+        zoomAt(midX,midY,dist/pinch.dist);
+        pinch={dist,midX,midY};
+      }
+      event.preventDefault();
+      return;
+    }
     if(!pan || event.pointerId!==pan.id)return;
     stage.scrollLeft=pan.left-(event.clientX-pan.x);
     stage.scrollTop=pan.top-(event.clientY-pan.y);
@@ -345,7 +379,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
       refresh();layoutLabels();
     },
     destroy(){
-      disposed=true;resizeObserver?.disconnect();resizeObserver=null;window.removeEventListener('resize',handleResize);endPan();
+      disposed=true;resizeObserver?.disconnect();resizeObserver=null;window.removeEventListener('resize',handleResize);pointers.clear();pinch=null;endPan();
       if(url)URL.revokeObjectURL(url);
       for(const {viewer} of comparisonViewers.values())viewer.destroy();
       comparisonViewers.clear();

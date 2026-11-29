@@ -75,7 +75,7 @@ export async function readZip(buffer,onProgress=_p=>{}) {
 // Write ordinary uncompressed ZIPs. Images are already compressed; stored ZIPs
 // avoid extra CPU/RAM and remain compatible with older browsers and desktop tools.
 export async function writeZip(files,onProgress=_p=>{}) {
-  requireThat(files.length>0 && files.length<=LIMITS.entries,'Prea multe fișiere pentru un singur backup.');
+  requireThat(files.length>0 && files.length<=LIMITS.entries,'Prea multe fișiere pentru o singură arhivă.');
   const chunks=[],central=[];let offset=0,total=0;
   const names=new Set();
   for(const file of files){
@@ -91,5 +91,5 @@ export async function writeZip(files,onProgress=_p=>{}) {
   const centralSize=central.reduce((n,row)=>n+row.length,0),end=new Uint8Array(22),e=new DataView(end.buffer);
   e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,centralSize,true);e.setUint32(16,offset,true);
   const blob=new Blob([...chunks,...central,end],{type:'application/zip'});
-  requireThat(blob.size<=LIMITS.archive,'Backup mai mare de 32 MiB. Exportă pachetele separat.');return blob;
+  requireThat(blob.size<=LIMITS.archive,'Arhiva depășește 32 MiB. Împarte materialele în pachete mai mici.');return blob;
 }

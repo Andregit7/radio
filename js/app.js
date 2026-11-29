@@ -9,7 +9,7 @@ import {
   listStudyPacks, createPackJobs, reloadLearning,
 } from './study-state.js';
 import {
-  shell, closeTip, bindTipGlobalListeners, retainControl, caseIdFromRoute, renderUnknownCase,
+  shell, showUpdateBanner, closeTip, bindTipGlobalListeners, retainControl, caseIdFromRoute, renderUnknownCase,
 } from './study-ui.js';
 import { renderLibrary, renderCases, renderReader, openCasePreview } from './study-library.js';
 import { renderPractice, renderProgress } from './study-practice.js';
@@ -28,9 +28,12 @@ const assetLoader = record => path => assetBlob(record, path);
 
 const sw = createSwUpdater({
   canTransition: () => !state.session || state.session.finished,
+  cachePrefixes: ['radioeasy-shell:', 'radia-shell:'],
   onBlocked: () => toast('Încheie sesiunea înainte de actualizare. Răspunsurile tale sunt salvate.'),
   onActivationTimeout: () => toast('Actualizarea nu s-a activat. Verifică din nou actualizările.', true),
-  onUpdateFound: () => { if (!state.session || state.session.finished) render().catch(() => {}); },
+  onUpdateFound: () => {
+    if (!state.session || state.session.finished) showUpdateBanner(ctx);
+  },
 });
 
 const ctx = {

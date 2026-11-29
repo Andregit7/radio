@@ -1,6 +1,6 @@
 import { openStudioDatabase, listDraftSummaries, writeDraft, draftSummary, requestValue } from './draft-storage.js';
 import { el, button, icon, toast, modal } from './lib/dom.js';
-import { caseCount } from './lib/core.js';
+import { caseCount, matches } from './lib/core.js';
 import { requireThat } from './lib/schema.js';
 import { createSwUpdater } from './lib/sw-client.js';
 import { annotationWorkbench } from './annotation-workbench.js';
@@ -34,6 +34,15 @@ function status(message) {
   if (node) node.textContent = message;
 }
 
+async function ensureDb() {
+  if (ctx.db) return ctx.db;
+  const database = await openStudioDatabase();
+  database.addEventListener('versionchange', () => { if (ctx.db === database) ctx.db = null; });
+  database.addEventListener('close', () => { if (ctx.db === database) ctx.db = null; });
+  ctx.db = database;
+  return database;
+}
+
 const undo = createUndoHistory(available => {
   const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById('studio-undo'));
   if (btn) btn.disabled = !available;
@@ -41,6 +50,7 @@ const undo = createUndoHistory(available => {
 
 const ctx = {
   db: null,
+  ensureDb,
   drafts: [],
   draft: null,
   caseId: null,
@@ -95,13 +105,14 @@ const ctx = {
     loadCaseNaming(editorPreferences);
   },
   render,
+  renderCaseList,
   saveQueue: null,
   actions: null,
 };
 
 const saveQueue = createSaveQueue({
   getProject: id => projects.get(id),
-  writeDraft: (record, files, savedFiles) => writeDraft(ctx.db, record, files, savedFiles),
+  writeDraft: async (record, files, savedFiles) => writeDraft(await ensureDb(), record, files, savedFiles),
   draftSummary,
   onSavedSummary: (entry, id, upToDate) => {
     ctx.drafts = [...ctx.drafts.filter(row => row.id !== entry.id), entry];
@@ -114,7 +125,7 @@ ctx.saveQueue = saveQueue;
 ctx.actions = createStudioActions(ctx);
 
 function updateCheckLabel() {
-  return updateChecking ? 'Verific actualizările…' : 'Verifică actualizări';
+  return updateChecking ? 'Se verifică…' : 'Verifică actualizări';
 }
 
 function refreshUpdateControls() {
@@ -130,6 +141,7 @@ function refreshUpdateControls() {
 
 const sw = createSwUpdater({
   canTransition: () => ctx.canLeaveCase(),
+  cachePrefixes: ['radioeasy-studio:', 'radia-studio:'],
   beforeActivate: async () => {
     let id;
     do {
@@ -137,6 +149,7 @@ const sw = createSwUpdater({
       await saveQueue.flushSaves(id);
     } while (ctx.draft?.id !== id);
   },
+  onBlocked: () => toast('Leagă sau anulează reperul în așteptare înainte de actualizare.'),
   onFlushError: error => toast(`Proiectul nu a putut fi salvat. ${error.message}`, true),
   onActivationTimeout: () => toast('Actualizarea nu s-a activat. Verifică din nou actualizările.', true),
   onUpdateFound: () => refreshUpdateControls(),
@@ -147,7 +160,7 @@ async function downloadCoursePack() {
   courseChecking = true;
   refreshUpdateControls();
   try {
-    toast(await checkCoursePack(ctx.db, () => ctx.officialPack, value => { ctx.officialPack = value; }));
+    toast(await checkCoursePack(await ensureDb(), () => ctx.officialPack, value => { ctx.officialPack = value; }));
   } finally {
     courseChecking = false;
     if (ctx.showStudioMenu) render();
@@ -160,7 +173,7 @@ async function checkForUpdates() {
   refreshUpdateControls();
   const [app, course] = await Promise.allSettled([
     sw.checkAppUpdate(),
-    checkCoursePack(ctx.db, () => ctx.officialPack, value => { ctx.officialPack = value; }),
+    checkCoursePack(await ensureDb(), () => ctx.officialPack, value => { ctx.officialPack = value; }),
   ]);
   const courseMessage = course.status === 'fulfilled'
     ? course.value
@@ -225,7 +238,7 @@ const openCaseFile = () => {
 };
 
 function caseButton(item) {
-  return button(el('span', { class: 'studio-case-title' }, item.title), () => {
+  return button(el('span', { class: 'studio-case-title', 'data-case-title': item.id }, item.title), () => {
     if (ctx.caseId === item.id && ctx.tab === 'case') return;
     if (ctx.canLeaveCase()) { ctx.caseId = item.id; ctx.tab = 'case'; render(); }
   }, `studio-case ${ctx.caseId === item.id ? 'active' : ''}`, { 'aria-current': ctx.caseId === item.id ? 'true' : null });
@@ -235,14 +248,19 @@ function groupedCaseList() {
   const cases = ctx.draft.pack.cases;
   const chapters = ctx.draft.pack.curriculum.chapters;
   const expanded = editorPreferences.chapters ??= {};
-  const groups = chapters.map(chapter => ({ id: chapter.id, label: chapter.label, cases: cases.filter(item => item.chapterId === chapter.id) }));
-  const orphaned = cases.filter(item => !chapters.some(chapter => chapter.id === item.chapterId));
+  const query = (editorPreferences.caseQuery || '').trim();
+  const diagnoses = query ? new Map(ctx.draft.pack.diagnoses.map(d => [d.id, d.label])) : null;
+  const filteredCases = query
+    ? cases.filter(item => matches(`${item.title} ${(item.diagnosisIds || []).map(id => diagnoses.get(id) || '').join(' ')}`, query))
+    : cases;
+  const groups = chapters.map(chapter => ({ id: chapter.id, label: chapter.label, cases: filteredCases.filter(item => item.chapterId === chapter.id) }));
+  const orphaned = filteredCases.filter(item => !chapters.some(chapter => chapter.id === item.chapterId));
   if (orphaned.length) groups.push({ id: '', label: 'Fără capitol', cases: orphaned });
   const accents = ['var(--teal)', 'var(--orange)', 'var(--info-ink)', 'var(--red)'];
   const list = el('div', { class: 'studio-case-list', id: 'studio-case-list', 'data-scroll-key': 'case-list' });
   groups.forEach((group, index) => {
     if (!group.cases.length) return;
-    const open = Boolean(expanded[group.id]);
+    const open = Boolean(query) || Boolean(expanded[group.id]);
     const bodyId = `studio-case-group-${group.id || 'orphaned'}`;
     const head = button([icon(open ? 'chevron-down' : 'chevron-up', 14), el('span', { class: 'studio-case-group-label', 'data-chapter-label': group.id || null }, group.label),
       el('span', { class: 'studio-case-count' }, String(group.cases.length))],
@@ -253,6 +271,7 @@ function groupedCaseList() {
       open ? el('div', { class: 'studio-case-group-body', id: bodyId, 'data-scroll-key': `chapter:${group.id || 'orphaned'}` }, ...group.cases.map(caseButton)) : null));
   });
   if (!cases.length) list.append(el('p', { class: 'studio-case-empty' }, 'Niciun caz adăugat. Adaugă o radiografie pentru a începe.'));
+  else if (!filteredCases.length) list.append(el('p', { class: 'studio-case-empty' }, 'Niciun caz nu corespunde căutării.'));
   return list;
 }
 
@@ -275,10 +294,24 @@ function sidebarNav() {
     renderSidebarNav();
   }, `studio-section-button${ctx.tab === 'case' ? ' active' : ''}`, { 'aria-expanded': String(caseListOpen), 'aria-controls': caseListOpen ? 'studio-case-list' : null });
   const sections = [['catalogue', 'Diagnostice', 'search'], ['curriculum', 'Programă', 'exam']];
+  const caseSearch = ctx.draft.pack.cases.length > 6
+    ? el('input', {
+      type: 'search',
+      class: 'studio-case-search',
+      placeholder: 'Caută cazuri…',
+      'aria-label': 'Caută în lista de cazuri',
+      value: editorPreferences.caseQuery || '',
+      oninput: event => {
+        editorPreferences.caseQuery = /** @type {HTMLInputElement} */ (event.target).value;
+        renderCaseList();
+      },
+    })
+    : null;
   return el('nav', { class: 'studio-sidebar-nav', 'aria-label': 'Secțiuni Studio' },
     el('section', { class: 'studio-case-section' }, caseToggle,
       caseListOpen ? el('div', { class: 'studio-case-section-body' },
         button([icon('plus', 14), 'Adaugă radiografie'], openCaseFile, 'button secondary studio-case-add'),
+        caseSearch,
         groupedCaseList()) : null),
     ...sections.map(([id, label, name]) => button([icon(name, 16), el('span', { class: 'studio-section-label' }, label)],
       () => { if (ctx.tab !== id && ctx.canLeaveCase()) { ctx.tab = id; render(); } },
@@ -403,15 +436,15 @@ function render() {
 
 async function boot() {
   requireThat(globalThis.indexedDB, 'Deschide Studio într-un browser obișnuit, cu stocare locală disponibilă.');
-  ctx.db = await openStudioDatabase();
+  const database = await ensureDb();
   await new Promise(resolve => {
     const retired = indexedDB.deleteDatabase('radia-studio-v1');
     retired.onsuccess = retired.onerror = retired.onblocked = () => resolve(undefined);
   });
   const [records, id, installed] = await Promise.all([
-    listDraftSummaries(ctx.db),
-    requestValue(ctx.db.transaction('meta').objectStore('meta').get('activeId')),
-    officialSummary(ctx.db),
+    listDraftSummaries(database),
+    requestValue(database.transaction('meta').objectStore('meta').get('activeId')),
+    officialSummary(database),
   ]);
   ctx.drafts = records;
   ctx.officialPack = installed;
@@ -445,6 +478,19 @@ document.getElementById('notice').classList.add('studio-toast');
 const saveOnHide = () => { if (ctx.draft) saveQueue.saveNow(ctx.draft.id).catch(() => {}); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveOnHide(); });
 window.addEventListener('pagehide', saveOnHide);
+window.addEventListener('beforeunload', event => {
+  if (ctx.draft && saveQueue.hasUnsaved(ctx.draft.id)) event.preventDefault();
+});
+window.addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+  if (event.key.toLowerCase() !== 'z') return;
+  const target = /** @type {Element | null} */ (event.target);
+  if (target?.closest('input, textarea, select') || document.querySelector('dialog[open]')) return;
+  if (ctx.undo.available) {
+    event.preventDefault();
+    ctx.undoEdit();
+  }
+});
 boot().catch(error => {
   document.getElementById('studio').replaceChildren(el('main', { class: 'studio-empty' },
     el('h1', {}, 'Studio nu poate deschide stocarea.'),

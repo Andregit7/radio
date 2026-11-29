@@ -97,8 +97,9 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     state.annotationId = state.selectedIds.length === 1 ? state.selectedIds[0] : null;
   }
 
-  let objectUrl, displayedPath, redrawId, frame = 0, gesture = null, liveMark = null, spaceHeld = false, suppressMarkClick = false;
+  let objectUrl, displayedPath, redrawId, frame = 0, gesture = null, pinch = null, liveMark = null, spaceHeld = false, suppressMarkClick = false;
   let annotationLabels, ordered, visibleMarks = [], layoutWidth, layoutHeight;
+  const pointers = new Map();
   const view = { zoom: 1, x: 0, y: 0 };
   const root = el('div', { class: 'studio-workbench' });
   const ribbonBody = el('div', { class: 'studio-ribbon-body', id: 'studio-ribbon-body' });
@@ -271,6 +272,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   }
 
   function setTool(tool) {
+    if (tool !== 'draw' && redrawId) cancelRedraw();
     preferences.tool = tool;
     toolControls?.querySelectorAll('button').forEach(button => {
       const active = button.dataset.tool === tool;
@@ -564,11 +566,16 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     syncMarks();
   }
 
+  function visibleListAnnotations() {
+    const group = state.groupId && itemFor(state.groupId);
+    return group ? (ordered || []).filter(row => row.itemId === group.id) : (ordered || []);
+  }
+
   function paintList() {
     const index = listBody.scrollTop;
     rows.clear();
     const group = state.groupId && itemFor(state.groupId);
-    const data = group ? ordered.filter(row => row.itemId === group.id) : ordered;
+    const data = visibleListAnnotations();
     const groupHead = group ? el('div', { class: 'studio-mark-group-head' },
       el('strong', {}, group.text || 'Observație'), button('Toate reperele', () => { state.groupId = null; paintList(); syncSelection(); }, 'chip')) : null;
     const entries = data.map(row => {
@@ -617,10 +624,11 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
 
   function syncSelection() {
     const ids = selectedIdSet();
-    const total = ordered?.length || 0;
-    selectAll.checked = total > 0 && ids.size === total;
-    selectAll.indeterminate = ids.size > 0 && ids.size < total;
-    selectAll.disabled = total === 0;
+    const visible = visibleListAnnotations();
+    const selectedVisible = visible.filter(row => ids.has(row.id)).length;
+    selectAll.checked = visible.length > 0 && selectedVisible === visible.length;
+    selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visible.length;
+    selectAll.disabled = visible.length === 0;
     for (const row of ordered) {
       const select = ids.has(row.id);
       const mark = marks.get(row.id);
@@ -728,10 +736,16 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   }
 
   function toggleAll(checked) {
-    const ids = ordered.map(row => row.id);
-    state.selectedIds = checked ? ids : [];
-    state.annotationId = checked && ids.length === 1 ? ids[0] : null;
-    state.ribbonTab = checked && ids.length ? 'selection' : 'draw';
+    const visibleIds = visibleListAnnotations().map(row => row.id);
+    if (state.groupId) {
+      const ids = new Set(state.selectedIds || []);
+      for (const id of visibleIds) if (checked) ids.add(id); else ids.delete(id);
+      state.selectedIds = [...ids];
+    } else {
+      state.selectedIds = checked ? visibleIds : [];
+    }
+    state.annotationId = state.selectedIds.length === 1 ? state.selectedIds[0] : null;
+    state.ribbonTab = state.selectedIds.length ? 'selection' : 'draw';
     syncSelection();
     renderRibbon();
   }
@@ -1101,7 +1115,22 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   }
 
   stage.addEventListener('pointerdown', event => {
-    if (gesture || !event.isPrimary || (event.button !== 0 && event.button !== 1) || !objectUrl) return;
+    if (!objectUrl) return;
+    if (event.pointerType === 'touch') {
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pointers.size === 2) {
+        clearGesture();
+        const [a, b] = [...pointers.values()];
+        const dist = Math.hypot(b.x - a.x, b.y - a.y);
+        if (dist > 4) {
+          pinch = { dist, midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2 };
+          try { stage.setPointerCapture(event.pointerId); } catch {}
+          event.preventDefault();
+          return;
+        }
+      }
+    }
+    if (gesture || !event.isPrimary || (event.button !== 0 && event.button !== 1)) return;
     const onShape = event.target.closest?.('.studio-workbench-mark');
     const pan = preferences.tool === 'pan' || spaceHeld || event.button === 1 || Boolean(activeComparison());
     if (pan && canPan()) {
@@ -1123,6 +1152,19 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     event.preventDefault();
   });
   stage.addEventListener('pointermove', event => {
+    if (pointers.has(event.pointerId)) pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pinch && pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(b.x - a.x, b.y - a.y), midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+      if (dist > 4 && pinch.dist > 4) {
+        view.x += midX - pinch.midX;
+        view.y += midY - pinch.midY;
+        zoomTo(view.zoom * (dist / pinch.dist), { clientX: midX, clientY: midY });
+        pinch = { dist, midX, midY };
+      }
+      event.preventDefault();
+      return;
+    }
     if (gesture?.id !== event.pointerId) return;
     if (gesture.kind === 'pan') {
       view.x = gesture.baseX + event.clientX - gesture.x;
@@ -1130,7 +1172,12 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
       sizeCanvas();
     } else updateGesture(event);
   });
+  function releaseTouchPointer(event) {
+    pointers.delete(event.pointerId);
+    if (pointers.size < 2) pinch = null;
+  }
   stage.addEventListener('pointerup', event => {
+    releaseTouchPointer(event);
     if (gesture?.id !== event.pointerId) return;
     if (gesture.kind !== 'draw') { clearGesture(); return; }
     updateGesture(event, true);
@@ -1150,16 +1197,38 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
       } else proposeMark(geometry, style);
     }
   });
-  stage.addEventListener('pointercancel', clearGesture);
-  stage.addEventListener('lostpointercapture', clearGesture);
-  imageBody.addEventListener('keydown', event => {
+  const onStageCancel = event => { releaseTouchPointer(event); clearGesture(); };
+  stage.addEventListener('pointercancel', onStageCancel);
+  stage.addEventListener('lostpointercapture', onStageCancel);
+  root.addEventListener('keydown', event => {
+    const inField = Boolean(/** @type {Element | null} */ (event.target)?.closest('input, textarea, select'));
+    if (!inField && !document.querySelector('dialog[open]')) {
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedRows().length) {
+        event.preventDefault();
+        removeMark();
+        return;
+      }
+      if (event.key === 'Escape') {
+        if (state.pending) { event.preventDefault(); cancelPending(); return; }
+        if (gesture || redrawId) { event.preventDefault(); clearGesture(); cancelRedraw(); return; }
+        if (state.selectedIds?.length) {
+          event.preventDefault();
+          state.selectedIds = [];
+          state.annotationId = null;
+          state.ribbonTab = 'draw';
+          syncSelection();
+          renderRibbon();
+          return;
+        }
+      }
+    }
+    if (!imageBody.contains(/** @type {Node} */ (event.target))) return;
     if (event.key === '[' || event.key === ']') {
       cycleLayer(event.key === '[' ? -1 : 1);
       event.preventDefault();
     }
     if (event.target !== stage) return;
     if (event.key === ' ') { spaceHeld = true; syncCursor(); event.preventDefault(); }
-    if (event.key === 'Escape' && (gesture || redrawId)) { clearGesture(); cancelRedraw(); event.preventDefault(); }
     if (event.key === '+' || event.key === '-') {
       zoomTo(view.zoom * (event.key === '+' ? 1.25 : 1 / 1.25));
       event.preventDefault();
@@ -1172,7 +1241,8 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
 
   let marquee = null, suppressListClick = false;
   function startMarquee(event) {
-    if (event.button !== 0 || event.target.closest('input')) return;
+    if (event.pointerType === 'touch' || event.button !== 0 || event.target.closest('input')) return;
+    list.classList.add('is-marquee');
     marquee = { x: event.clientX, y: event.clientY, pointerId: event.pointerId,
       base: new Set(state.selectedIds || []), additive: event.ctrlKey || event.metaKey || event.shiftKey, active: false, node: null };
   }
@@ -1183,7 +1253,6 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
       marquee.active = true;
       marquee.node = el('div', { class: 'studio-marquee' });
       document.body.append(marquee.node);
-      list.classList.add('is-marquee');
     }
     event.preventDefault();
     const left = Math.min(marquee.x, event.clientX), top = Math.min(marquee.y, event.clientY);
@@ -1231,12 +1300,17 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     const id = row.dataset.observationId;
     const observation = itemFor(id);
     if (!observation) return;
+    const text = observation.text || 'Observație fără text';
     for (const annotation of ordered.filter(entry => entry.itemId === id)) {
       const number = annotationLabels.get(annotation.id);
       marks.get(annotation.id)?.setAttribute('aria-label', `Reper ${number}: ${observation.text || SHAPES[annotation.shape]}`);
+      const option = rows.get(annotation.id)?.option;
+      if (option) {
+        option.setAttribute('aria-label', `Reper ${number}: ${text}`);
+        const labelNode = option.querySelector('.studio-mark-list-label strong');
+        if (labelNode) labelNode.textContent = text;
+      }
     }
-    paintList();
-    syncSelection();
   });
   notes.addEventListener('click', event => {
     if (event.target.closest('button, input, textarea, select, label, a')) return;
@@ -1266,6 +1340,8 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
       if (!listBody.hidden) state.listScroll = listBody.scrollTop;
       if (!notes.hidden) state.notesScroll = notes.scrollTop;
       observer.disconnect();
+      pointers.clear();
+      pinch = null;
       clearGesture();
       marquee?.node?.remove();
       window.removeEventListener('pointermove', updateMarquee);

@@ -1,4 +1,4 @@
-import { caseCount, matches, progressKey, bytesLabel, matchingProgress, SECTION_LABELS } from './core.js';
+import { caseCount, caseSearchText, matches, progressKey, bytesLabel, matchingProgress, SECTION_LABELS } from './core.js';
 import { toggleBookmark, recordVisit } from './storage.js';
 import { el, button, link, badge, icon, toast, modal } from './dom.js';
 import { imageViewer } from './viewer.js';
@@ -134,10 +134,11 @@ export function renderCases(ctx, main) {
   function draw() {
     for (const dispose of thumbnails) dispose();
     thumbnails = [];
+    const diagnosisIndex = new Map(pack.diagnoses.map(d => [d.id, d]));
     const candidates = pack.cases.filter(item =>
       (state.chapter === 'all' || item.chapterId === state.chapter) &&
       (!state.onlyBookmarks || state.bookmarks.includes(visitKey(record, item))) &&
-      matches(`${item.title} ${item.referenceText} ${chapterLabel(pack, item.chapterId)}`, state.query));
+      matches(caseSearchText(pack, item, diagnosisIndex), state.query));
     state.page = Math.min(state.page, Math.max(0, Math.ceil(candidates.length / 12) - 1));
     const start = state.page * 12;
     const items = candidates.slice(start, start + 12);
@@ -194,8 +195,9 @@ export async function renderReader(ctx, main, id) {
   const key = visitKey(record, item);
   const comparisons = caseComparisonLayers(pack, item);
   if (!state.visited.includes(key)) {
-    state.visited.push(key);
-    recordVisit(key).then(rows => { if (rows) state.visited = rows; }).catch(error => toast(error?.message || 'Operația nu a putut fi finalizată.', true));
+    recordVisit(key).then(rows => {
+      if (rows) state.visited = [...new Set([...state.visited, ...rows])];
+    }).catch(error => toast(error?.message || 'Operația nu a putut fi finalizată.', true));
   }
   const saved = state.bookmarks.includes(key);
   const bookmark = button(icon('bookmark', 17), act(async () => {

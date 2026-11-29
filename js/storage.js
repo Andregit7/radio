@@ -289,7 +289,7 @@ export function validateLearning(raw) {
       scores.every(row => row && typeof row.id === 'string' && /^[a-zA-Z0-9._:-]{1,120}$/.test(row.id) && validNoteScore(row.score)) &&
       new Set(scores.map(row => row.id)).size === scores.length &&
       scores.filter(row => row.score === 10).length === value.identified, 'Note de autoevaluare invalide.');
-    value.scores = scores.map(({ id, score }) => ({ id, score }));
+    selfAssessments[key] = { ...value, scores: scores.map(({ id, score }) => ({ id, score })) };
   }
   function keys(rows){
     requireThat(Array.isArray(rows) && rows.length<=20000 && rows.every(v=>{

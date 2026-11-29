@@ -98,10 +98,24 @@ function noteRatingPanel(source, answer, onChange = null) {
     if (!groups.has(note.sectionId)) groups.set(note.sectionId, []);
     groups.get(note.sectionId).push(note);
   }
+  const status = onChange ? el('p', { class: 'field-help self-check-status', role: 'status', 'aria-live': 'polite' }) : null;
   const root = el('div', { class: 'self-check' }, el('h3', {}, 'Autoevaluare'),
     el('p', { class: 'field-help' }, answer.scores
       ? 'Notele tale pentru fiecare punct din explicație.'
-      : 'Compară interpretarea ta cu explicația. Alege o notă pentru fiecare punct, de la 0 (omis sau greșit) la 10 (complet și corect).'));
+      : 'Compară interpretarea ta cu explicația. Alege o notă pentru fiecare punct, de la 0 (omis sau greșit) la 10 (complet și corect).'),
+    status);
+  const rowsById = new Map();
+  function syncStatus() {
+    if (!status) return;
+    const remaining = notes.filter(note => !validNoteScore(ratings.get(note.id))).length;
+    const scored = notes.length - remaining;
+    status.textContent = remaining === 0
+      ? `Toate cele ${notes.length} puncte sunt notate.`
+      : `${scored} / ${notes.length} puncte notate · mai ${remaining === 1 ? 'este 1 punct' : `sunt ${remaining} puncte`}`;
+    for (const [id, row] of rowsById) {
+      row.classList.toggle('needs-score', scored > 0 && !validNoteScore(ratings.get(id)));
+    }
+  }
   for (const [sectionId, rows] of groups) {
     const group = el('section', { class: 'self-check-group' }, el('h4', {}, SECTION_LABELS[sectionId]));
     for (const note of rows) {
@@ -109,14 +123,18 @@ function noteRatingPanel(source, answer, onChange = null) {
         el('option', { value: String(score), selected: ratings.get(note.id) === score }, String(score)));
       const input = /** @type {HTMLSelectElement} */ (el('select', { class: 'select', disabled: !onChange },
         el('option', { value: '', disabled: true, selected: !ratings.has(note.id) }, '0–10'), ...options));
+      const rowEl = el('label', { class: 'self-check-row note-score-row' }, el('span', {}, note.text), input);
+      rowsById.set(note.id, rowEl);
       input.addEventListener('change', () => {
         ratings.set(note.id, Number(input.value));
+        syncStatus();
         onChange?.(notes.map(row => ({ id: row.id, score: ratings.get(row.id) })));
       });
-      group.append(el('label', { class: 'self-check-row note-score-row' }, el('span', {}, note.text), input));
+      group.append(rowEl);
     }
     root.append(group);
   }
+  syncStatus();
   return root;
 }
 
@@ -150,9 +168,29 @@ function verificationControls(record, q, source, answer, onVerify, actionLabel) 
   return root;
 }
 
+function confirmReplaceSession(session) {
+  return new Promise(resolve => {
+    let confirmed = false;
+    const count = receivedAnswers(session).length;
+    const kind = session.mode === 'exam' ? 'simulare' : 'recapitulare';
+    const dialog = modal('Începi o sesiune nouă?',
+      el('p', { class: 'modal-body' }, count
+        ? `Ai o ${kind} neîncheiată cu ${count} răspunsuri salvate. Dacă începi una nouă, sesiunea curentă va fi înlocuită.`
+        : `Ai o ${kind} începută. Dacă începi una nouă, sesiunea curentă va fi înlocuită.`),
+      [
+        button('Păstrează sesiunea curentă', () => dialog.close(), 'button secondary'),
+        button('Începe sesiunea nouă', () => { confirmed = true; dialog.close(); }, 'button danger'),
+      ]);
+    dialog.addEventListener('close', () => resolve(confirmed), { once: true });
+  });
+}
+
 async function beginSession(ctx, record, questions, mode) {
   const { state, render } = ctx;
   requireThat(questions.length, 'Pachetul nu conține exerciții pentru această selecție.');
+  if (state.session && !state.session.finished) {
+    if (!await confirmReplaceSession(state.session)) return false;
+  }
   const next = {
     version: SESSION_VERSION, packId: record.id, revision: record.pack.revision, mode,
     startedAt: Date.now(), index: 0, finished: false, answers: [], questions,
@@ -161,6 +199,7 @@ async function beginSession(ctx, record, questions, mode) {
   const route = mode === 'exam' ? 'exam' : 'practice';
   if (location.hash !== '#' + route) location.hash = route;
   else await render();
+  return true;
 }
 
 export async function openCasePractice(ctx, record, item) {
@@ -235,7 +274,7 @@ function renderQuestion(ctx, main, record, session) {
   }
 
   main.append(el('div', { class: 'quiz-top' },
-    button([icon('back', 14), 'Pauză'], () => { location.hash = 'library'; }, 'button ghost'),
+    button([icon('back', 14), 'Pauză'], () => { if (!busy) location.hash = 'library'; }, 'button ghost'),
     bar(pct(session.index, session.questions.length)),
     el('span', { class: 'quiz-counter' }, (session.index + 1) + ' / ' + session.questions.length + ' · ' + (review ? 'Recapitulare' : 'Simulare')),
     button('Încheie', () => { if (!busy) confirmFinishSession(ctx); }, 'button ghost')));
@@ -451,7 +490,8 @@ export function renderPractice(ctx, main, mode) {
     start.disabled = true;
     try {
       const { chooseQuestions } = await import('./core.js');
-      await beginSession(ctx, record, chooseQuestions(pool, history, record.id, requested, mode), mode);
+      const started = await beginSession(ctx, record, chooseQuestions(pool, history, record.id, requested, mode), mode);
+      if (!started) start.disabled = false;
     } catch (error) {
       start.disabled = false;
       throw error;

@@ -140,6 +140,8 @@ export function waitForInstalledWorker(registration, timeout = 15000) {
  *   onUpdateFound?: () => void,
  *   onReload?: () => void,
  *   serviceWorker?: ServiceWorkerContainer | null,
+ *   cachesStorage?: CacheStorage | null,
+ *   cachePrefixes?: string[],
  *   fetchFn?: typeof fetch,
  *   baseURI?: string,
  *   secureContext?: boolean,
@@ -154,6 +156,8 @@ export function createSwUpdater({
   onUpdateFound = () => {},
   onReload = () => location.reload(),
   serviceWorker = globalThis.navigator?.serviceWorker ?? null,
+  cachesStorage = globalThis.caches ?? null,
+  cachePrefixes = ['radioeasy-shell:', 'radioeasy-studio:', 'radia-shell:', 'radia-studio:'],
   fetchFn = globalThis.fetch,
   baseURI = globalThis.document?.baseURI ?? '',
   secureContext = Boolean(globalThis.isSecureContext),
@@ -172,14 +176,30 @@ export function createSwUpdater({
     onReload();
   }
 
+  async function resetAppShell() {
+    if (cachesStorage) {
+      try {
+        const scope = registration?.scope || '';
+        const names = await cachesStorage.keys();
+        await Promise.all(names
+          .filter(name => cachePrefixes.some(prefix => name.startsWith(prefix)) && (!scope || !name.includes(':http') || name.includes(scope)))
+          .map(name => cachesStorage.delete(name).catch(() => false)));
+      } catch {}
+    }
+    if (registration && typeof registration.unregister === 'function') {
+      await registration.unregister().catch(() => false);
+      registration = null;
+    }
+  }
+
   /**
    * Single decision point for explicit activation, unsolicited `controllerchange`,
    * and force refresh. Concurrent calls coalesce; a refused flush leaves the
    * page intact so the user can retry without losing edits.
-   * @param {'activate' | 'controllerchange' | 'force'} _reason
+   * @param {'activate' | 'controllerchange' | 'force'} reason
    * @returns {Promise<'reloaded' | 'guarded' | 'refused'>}
    */
-  async function updateTransition(_reason) {
+  async function updateTransition(reason) {
     if (swReloading) return 'reloaded';
     if (transition) return transition;
     if (!canTransition()) {
@@ -197,6 +217,7 @@ export function createSwUpdater({
         onBlocked();
         return 'guarded';
       }
+      if (reason === 'force') await resetAppShell();
       reloadForUpdate();
       return 'reloaded';
     })();

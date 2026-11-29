@@ -168,6 +168,14 @@ const narrowNav = matchMedia('(max-width: 950px)');
 let navPreference;
 try { navPreference = localStorage.getItem(navPreferenceKey); } catch {}
 
+export function showUpdateBanner(ctx) {
+  const { sw, onActivateUpdate } = ctx;
+  const mainShell = document.querySelector('.main-shell');
+  if (!mainShell || !sw.hasWaiting || mainShell.querySelector('.update-banner')) return;
+  mainShell.prepend(el('div', { class: 'update-banner' }, el('span', {}, 'O versiune nouă este gata.'),
+    button('Actualizează acum', act(() => onActivateUpdate()), 'button secondary')));
+}
+
 export function shell(ctx) {
   const { state, sw, registerCleanup, onSelectActivePack, onCheckForUpdates, onActivateUpdate, updateCheckLabel } = ctx;
   const record = activePack(state);

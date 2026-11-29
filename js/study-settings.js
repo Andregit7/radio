@@ -22,7 +22,7 @@ import { heading } from './study-ui.js';
 let defaultPackRequest = 0;
 
 export function updateCheckLabel(state) {
-  return state.updateChecking ? 'Verific actualizările…' : 'Verifică actualizări';
+  return state.updateChecking ? 'Se verifică…' : 'Verifică actualizări';
 }
 
 export function refreshUpdateControls(state) {
@@ -76,7 +76,8 @@ export async function exportPack(ctx, record) {
     const files = await filesForPack(record);
     const result = await archiveJob('write', { files }, p => job.update(p), job.signal);
     job.lock();
-    download(result.blob, `${record.id}-${record.pack.revision}.study.zip`);
+    const safeName = record.pack.id.replace(/[:/\\]/g, '-');
+    download(result.blob, `${safeName}-${record.pack.revision}.study.zip`);
     toast('Exportul pachetului a fost pornit.');
   } catch (error) {
     if (error.name !== 'AbortError') throw error;

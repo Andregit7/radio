@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.1';
+export const APP_VERSION = '1.0.2';
 export const DAY = 86_400_000;
 export const SECTION_LABELS = Object.freeze({
   examination: 'Tipul examinării', projection: 'Incidență', findings: 'Semiologie',
@@ -165,6 +165,17 @@ export function diagnosisRank(cases, item) {
 export function caseLabel(pack, item) {
   const diagnosis = pack.diagnoses.find(row => row.id === item.diagnosisIds[0]);
   return diagnosis ? `${item.title} · ${diagnosis.label}` : item.title;
+}
+
+export function caseSearchText(pack, item, diagnosisIndex = null) {
+  const diagnoses = diagnosisIndex || new Map(pack.diagnoses.map(d => [d.id, d]));
+  const chapter = pack.curriculum?.chapters?.find(row => row.id === item.chapterId)?.label || item.chapterId || '';
+  const diagnosisText = (item.diagnosisIds || []).flatMap(id => {
+    const entry = diagnoses.get(id);
+    return entry ? [entry.label, ...(entry.keywords || [])] : [];
+  });
+  const sectionText = (item.sections || []).flatMap(section => (section.items || []).map(row => row.text));
+  return [item.title, item.referenceText, chapter, ...diagnosisText, ...sectionText].join(' ');
 }
 
 export function bytesLabel(bytes = 0) {

@@ -14,7 +14,7 @@ function draftSourceLabel(source){
 function packChoice(title,detail,onChoose){
   return button([
     icon('book',18),
-    el('span',{},el('strong',{},title || 'Pachet fara titlu'),el('small',{},detail)),
+    el('span',{},el('strong',{},title || 'Pachet fără titlu'),el('small',{},detail)),
     icon('chevron',15),
   ],onChoose,'studio-draft-choice');
 }
@@ -25,7 +25,7 @@ function chooseDraft(drafts,activeId,onOpenDraft,onDeleteDraft){
       dialog.close();
       return onOpenDraft(draft.id);
     }),
-    onDeleteDraft?button(icon('trash',16),()=>onDeleteDraft(draft),'icon-button studio-draft-delete',{'aria-label':`Șterge pachetul ${draft.title || ''}`,title:'Șterge pachetul'}):null)));
+    onDeleteDraft?button(icon('trash',16),()=>onDeleteDraft(draft,dialog),'icon-button studio-draft-delete',{'aria-label':`Șterge pachetul ${draft.title || ''}`,title:'Șterge pachetul'}):null)));
   const dialog=modal('Pachete salvate',list,[button('Înapoi',()=>dialog.close(),'button secondary')]);
 }
 

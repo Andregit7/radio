@@ -250,7 +250,7 @@ export function raiseAnnotations(nodes, isSelected) {
 function points(row) { return row.points.map(point => point.map(value => value * 1000).join(',')).join(' '); }
 
 function patternNode(svg, colour, pattern, id) {
-  const existing = svg.querySelector(`#${id}`);
+  const existing = svg.getElementById ? svg.getElementById(id) : svg.querySelector?.(`#${id}`);
   if (existing) return;
   const tile = 12, defs = svg.querySelector('defs') || svg.appendChild(node('defs'));
   const fill = node('pattern');
@@ -266,7 +266,7 @@ function patternNode(svg, colour, pattern, id) {
 
 function markerNode(svg, colour, prefix, strokeWidth) {
   const id = `${prefix}-arrow-${colour.replace('#', '')}-${String(strokeWidth).replace('.', '-')}`;
-  if (svg.querySelector(`#${id}`)) return id;
+  if (svg.getElementById ? svg.getElementById(id) : svg.querySelector?.(`#${id}`)) return id;
   const defs = svg.querySelector('defs') || svg.appendChild(node('defs'));
   const marker = node('marker');
   const size = 7 * Math.sqrt(DEFAULT_LINE_WIDTH / strokeWidth);

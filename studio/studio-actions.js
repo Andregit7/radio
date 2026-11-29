@@ -13,6 +13,32 @@ import {
 } from './studio-state.js';
 
 export function createStudioActions(ctx) {
+  const db = () => ctx.ensureDb();
+
+  async function commitMutation(mutate) {
+    const draft = ctx.draft;
+    if (!draft) return;
+    const backup = {
+      pack: structuredClone(draft.pack),
+      files: new Map(draft.files),
+      caseId: ctx.caseId,
+      tab: ctx.tab,
+    };
+    ctx.remember();
+    mutate();
+    ctx.changed();
+    try {
+      await ctx.saveQueue.saveNow(draft.id);
+    } catch (error) {
+      draft.pack = backup.pack;
+      draft.files = backup.files;
+      ctx.caseId = backup.caseId;
+      ctx.tab = backup.tab;
+      ctx.render();
+      throw error;
+    }
+    ctx.render();
+  }
   function removeCases(ids) {
     const set = new Set(ids);
     const removed = ctx.draft.pack.cases.filter(row => set.has(row.id));
@@ -59,9 +85,10 @@ export function createStudioActions(ctx) {
 
   async function openDraft(id) {
     if (ctx.draft) await ctx.saveQueue.flushSaves(ctx.draft.id);
-    const record = await loadDraft(ctx.db, id);
+    const database = await db();
+    const record = await loadDraft(database, id);
     requireThat(record, 'Pachetul nu mai este disponibil.');
-    await requestValue(ctx.db.transaction('meta', 'readwrite').objectStore('meta').put(id, 'activeId'));
+    await requestValue(database.transaction('meta', 'readwrite').objectStore('meta').put(id, 'activeId'));
     ctx.openWorkspace(projectFromRecord(record), { persistedId: id });
     if (record.migrationError) toast('Imaginile rămân în schița originală. Migrarea va fi reîncercată.', true);
     ctx.render();
@@ -70,8 +97,9 @@ export function createStudioActions(ctx) {
   async function copyCoursePack() {
     requireThat(ctx.officialPack, 'Descarcă mai întâi pachetul de curs oficial.');
     if (ctx.draft) await ctx.saveQueue.flushSaves(ctx.draft.id);
-    const { pack, files } = await storedOfficialPack(ctx.db);
-    const next = projectFromRecord({ id: `~course-copy:${crypto.randomUUID()}`, source: 'course-copy', pack: structuredClone(pack), files });
+    const stored = await storedOfficialPack(await db());
+    requireThat(stored, 'Pachetul de curs nu mai este disponibil local. Descarcă-l din nou.');
+    const next = projectFromRecord({ id: `~course-copy:${crypto.randomUUID()}`, source: 'course-copy', pack: structuredClone(stored.pack), files: stored.files });
     ctx.openWorkspace(next);
     ctx.changed();
     await ctx.saveQueue.saveNow(next.id);
@@ -93,12 +121,10 @@ export function createStudioActions(ctx) {
           ? 'Numărul urmează diagnosticul pozitiv; cazurile fără diagnostic primesc prefixul ales.'
           : 'Numerele urmează ordinea cazurilor din listă.'),
     })) return;
-    ctx.remember();
-    const titles = caseTitles(ctx.draft.pack, { mode: naming.mode, prefix: naming.prefix });
-    ctx.draft.pack.cases.forEach((item, index) => { item.title = titles[index]; });
-    ctx.changed();
-    await ctx.saveQueue.saveNow(ctx.draft.id);
-    ctx.render();
+    await commitMutation(() => {
+      const titles = caseTitles(ctx.draft.pack, { mode: naming.mode, prefix: naming.prefix });
+      ctx.draft.pack.cases.forEach((item, index) => { item.title = titles[index]; });
+    });
     toast('Numele cazurilor au fost regenerate.');
   }
 
@@ -112,13 +138,11 @@ export function createStudioActions(ctx) {
       label: 'Șterge cazul',
       message: `Ștergi definitiv „${item.title}”? Se elimină imaginile, reperele și notițele acestui caz.`,
     })) return;
-    ctx.remember();
-    removeCases([item.id]);
-    ctx.caseId = (ctx.draft.pack.cases[index] || ctx.draft.pack.cases[index - 1])?.id || null;
-    ctx.tab = 'case';
-    ctx.changed();
-    await ctx.saveQueue.saveNow(ctx.draft.id);
-    ctx.render();
+    await commitMutation(() => {
+      removeCases([item.id]);
+      ctx.caseId = (ctx.draft.pack.cases[index] || ctx.draft.pack.cases[index - 1])?.id || null;
+      ctx.tab = 'case';
+    });
     toast('Cazul a fost șters.');
   }
 
@@ -133,25 +157,23 @@ export function createStudioActions(ctx) {
       label: 'Șterge capitolul',
       message: `Capitolul „${chapter.label || 'fără nume'}” are ${caseCount(ids.length)}. Ștergerea capitolului șterge și ${ids.length === 1 ? 'acest caz' : 'aceste cazuri'}, împreună cu reperele și notițele lor.`,
     })) return;
-    ctx.remember();
-    removeCases(ids);
-    ctx.draft.pack.curriculum.chapters = chapters.filter(row => row.id !== chapter.id);
-    for (const scope of ctx.draft.pack.curriculum.scopes || []) scope.chapterIds = scope.chapterIds.filter(id => id !== chapter.id);
-    ctx.draft.pack.curriculum.scopes = (ctx.draft.pack.curriculum.scopes || []).filter(scope => scope.chapterIds.length);
-    if (!ctx.draft.pack.curriculum.scopes.length) {
-      ctx.draft.pack.curriculum.scopes = [{ id: uid('scope'), label: 'Toată materia', chapterIds: ctx.draft.pack.curriculum.chapters.map(row => row.id) }];
-    }
-    const surviving = new Map(ctx.draft.pack.cases.map(item => [item.id, item.chapterId]));
-    for (const diagnosis of ctx.draft.pack.diagnoses) {
-      diagnosis.chapterIds = diagnosis.chapterIds.filter(id => id !== chapter.id);
-      const referring = [...new Set(ctx.draft.pack.cases.filter(item => item.diagnosisIds.includes(diagnosis.id)).map(item => surviving.get(item.id)))];
-      if (referring.length) diagnosis.chapterIds = [...new Set([...diagnosis.chapterIds, ...referring])];
-    }
-    ctx.draft.pack.diagnoses = ctx.draft.pack.diagnoses.filter(diagnosis => diagnosis.chapterIds.length);
-    if (ctx.caseId && !ctx.currentCase()) ctx.caseId = null;
-    ctx.changed();
-    await ctx.saveQueue.saveNow(ctx.draft.id);
-    ctx.render();
+    await commitMutation(() => {
+      removeCases(ids);
+      ctx.draft.pack.curriculum.chapters = chapters.filter(row => row.id !== chapter.id);
+      for (const scope of ctx.draft.pack.curriculum.scopes || []) scope.chapterIds = scope.chapterIds.filter(id => id !== chapter.id);
+      ctx.draft.pack.curriculum.scopes = (ctx.draft.pack.curriculum.scopes || []).filter(scope => scope.chapterIds.length);
+      if (!ctx.draft.pack.curriculum.scopes.length) {
+        ctx.draft.pack.curriculum.scopes = [{ id: uid('scope'), label: 'Toată materia', chapterIds: ctx.draft.pack.curriculum.chapters.map(row => row.id) }];
+      }
+      const surviving = new Map(ctx.draft.pack.cases.map(item => [item.id, item.chapterId]));
+      for (const diagnosis of ctx.draft.pack.diagnoses) {
+        diagnosis.chapterIds = diagnosis.chapterIds.filter(id => id !== chapter.id);
+        const referring = [...new Set(ctx.draft.pack.cases.filter(item => item.diagnosisIds.includes(diagnosis.id)).map(item => surviving.get(item.id)))];
+        if (referring.length) diagnosis.chapterIds = [...new Set([...diagnosis.chapterIds, ...referring])];
+      }
+      ctx.draft.pack.diagnoses = ctx.draft.pack.diagnoses.filter(diagnosis => diagnosis.chapterIds.length);
+      if (ctx.caseId && !ctx.currentCase()) ctx.caseId = null;
+    });
     toast('Capitolul a fost șters.');
   }
 
@@ -165,11 +187,9 @@ export function createStudioActions(ctx) {
       label: 'Șterge domeniul',
       message: `Ștergi domeniul „${scope.label || 'fără nume'}”? Capitolele și cazurile rămân neschimbate.`,
     })) return;
-    ctx.remember();
-    ctx.draft.pack.curriculum.scopes = scopes.filter(row => row.id !== scope.id);
-    ctx.changed();
-    await ctx.saveQueue.saveNow(ctx.draft.id);
-    ctx.render();
+    await commitMutation(() => {
+      ctx.draft.pack.curriculum.scopes = scopes.filter(row => row.id !== scope.id);
+    });
     toast('Domeniul a fost șters.');
   }
 
@@ -182,12 +202,10 @@ export function createStudioActions(ctx) {
       label: 'Șterge diagnosticul',
       message: `Diagnosticul „${diagnosis.label}” este folosit de ${caseCount(used)}. Se elimină și din ${used === 1 ? 'acel caz' : 'acele cazuri'}.`,
     })) return;
-    ctx.remember();
-    ctx.draft.pack.diagnoses = ctx.draft.pack.diagnoses.filter(row => row.id !== diagnosis.id);
-    for (const item of ctx.draft.pack.cases) item.diagnosisIds = item.diagnosisIds.filter(id => id !== diagnosis.id);
-    ctx.changed();
-    await ctx.saveQueue.saveNow(ctx.draft.id);
-    ctx.render();
+    await commitMutation(() => {
+      ctx.draft.pack.diagnoses = ctx.draft.pack.diagnoses.filter(row => row.id !== diagnosis.id);
+      for (const item of ctx.draft.pack.cases) item.diagnosisIds = item.diagnosisIds.filter(id => id !== diagnosis.id);
+    });
     toast('Diagnosticul a fost șters.');
   }
 
@@ -198,31 +216,33 @@ export function createStudioActions(ctx) {
     const image = item.images.find(row => row.id === imageId);
     if (!image) { toast('Imaginea nu mai există în acest caz.', true); return; }
     if (item.images.length <= 1) { toast('Cazul are nevoie de cel puțin o imagine.', true); return; }
+    const primaryCount = item.images.filter(row => row.role !== 'comparison').length;
+    if (image.role !== 'comparison' && primaryCount <= 1) {
+      toast('Cazul are nevoie de cel puțin o imagine principală.', true);
+      return;
+    }
     if (!await confirmDestructive({
       key: skipDeleteKeys.image,
       title: 'Șterge imaginea',
       label: 'Șterge imaginea',
       message: 'Ștergi imaginea selectată? Reperele desenate pe ea se șterg.',
     })) return;
-    ctx.remember();
-    item.images = item.images.filter(row => row.id !== imageId);
-    item.annotations = (item.annotations || []).filter(row => row.imageId !== imageId);
-    for (const row of ctx.draft.pack.cases) {
-      if (row.comparisons) row.comparisons = row.comparisons.filter(comparison => !(comparison.caseId === item.id && comparison.imageId === imageId));
-    }
-    const used = new Set(ctx.draft.pack.cases.flatMap(row => row.images.map(candidate => candidate.path)));
-    if (!used.has(image.path)) ctx.draft.files.delete(image.path);
-    if (item.images.some(row => row.role !== undefined) && !item.images.some(row => row.role === 'primary')) item.images[0].role = 'primary';
-    const viewState = ctx.caseView();
-    viewState.imageId = item.images[0].id;
-    viewState.comparisonId = null;
-    ctx.changed();
-    await ctx.saveQueue.saveNow(ctx.draft.id);
-    ctx.render();
+    await commitMutation(() => {
+      item.images = item.images.filter(row => row.id !== imageId);
+      item.annotations = (item.annotations || []).filter(row => row.imageId !== imageId);
+      for (const row of ctx.draft.pack.cases) {
+        if (row.comparisons) row.comparisons = row.comparisons.filter(comparison => !(comparison.caseId === item.id && comparison.imageId === imageId));
+      }
+      const used = new Set(ctx.draft.pack.cases.flatMap(row => row.images.map(candidate => candidate.path)));
+      if (!used.has(image.path)) ctx.draft.files.delete(image.path);
+      const viewState = ctx.caseView();
+      viewState.imageId = (item.images.find(row => row.role !== 'comparison') || item.images[0]).id;
+      viewState.comparisonId = null;
+    });
     toast('Imaginea a fost ștearsă.');
   }
 
-  async function deleteDraft(entry) {
+  async function deleteDraft(entry, pickerDialog = null) {
     if (!entry) return;
     if (!await confirmDestructive({
       key: skipDeleteKeys.draft,
@@ -233,7 +253,7 @@ export function createStudioActions(ctx) {
     const isActive = ctx.draft?.id === entry.id;
     ctx.saveQueue.clearTimer(entry.id);
     try { await ctx.saveQueue.flushSaves(entry.id); } catch {}
-    await eraseDraft(ctx.db, entry.id);
+    await eraseDraft(await db(), entry.id);
     ctx.saveQueue.markDeleted(entry.id);
     if (ctx.selectedDraftId === entry.id) ctx.selectedDraftId = null;
     ctx.projects.delete(entry.id);
@@ -245,39 +265,40 @@ export function createStudioActions(ctx) {
       ctx.undo.clear();
     }
     ctx.drafts = ctx.drafts.filter(row => row.id !== entry.id);
-    /** @type {HTMLDialogElement} */ (document.getElementById('modal')).close();
+    if (pickerDialog?.open) pickerDialog.close();
     ctx.render();
     toast('Pachetul a fost șters.');
   }
 
   async function addImage(file, chapterId = ctx.pendingChapterId) {
     ctx.pendingChapterId = null;
-    requireThat(ctx.draft, 'Creează sau deschide mai întâi un pachet.');
+    const draft = ctx.draft;
+    requireThat(draft, 'Creează sau deschide mai întâi un pachet.');
     requireThat(file.size <= LIMITS.entry, 'Imaginea depășește limita de 12 MiB.');
-    const chapters = ctx.draft.pack.curriculum.chapters;
+    const chapters = draft.pack.curriculum.chapters;
     const chapter = chapters.some(row => row.id === chapterId) ? chapterId : chapters[0]?.id;
     requireThat(chapter, 'Adaugă mai întâi un capitol în fila „Programă”.');
     const bytes = new Uint8Array(await file.arrayBuffer());
     const dims = imageDimensions(bytes);
     requireThat(dims.width * dims.height <= LIMITS.pixels, 'Imaginea depășește 12 megapixeli.');
     const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
+    requireThat(ctx.draft === draft && draft.pack.curriculum.chapters.some(row => row.id === chapter),
+      'Proiectul s-a schimbat. Alege din nou imaginea.');
     const id = uid('case');
     const path = `images/${id}.${dims.mime === 'image/png' ? 'png' : 'jpeg'}`;
-    ctx.remember();
-    ctx.draft.files.set(path, new Blob([bytes], { type: dims.mime }));
-    ctx.draft.pack.cases.push({
-      id, title: nextCaseTitle(), chapterId: chapter, diagnosisIds: [],
-      images: [{ id: 'primary', path, width: dims.width, height: dims.height, sha256 }],
-      sections: Object.entries(SECTION_LABELS).map(([secId, label]) => ({ id: secId, label, items: [], status: 'missing' })),
-      annotations: [], referenceText: '', source: { document: '', page: null }, completeness: 'partial',
+    await commitMutation(() => {
+      draft.files.set(path, new Blob([bytes], { type: dims.mime }));
+      draft.pack.cases.push({
+        id, title: nextCaseTitle(), chapterId: chapter, diagnosisIds: [],
+        images: [{ id: 'primary', path, width: dims.width, height: dims.height, sha256 }],
+        sections: Object.entries(SECTION_LABELS).map(([secId, label]) => ({ id: secId, label, items: [], status: 'missing' })),
+        annotations: [], referenceText: '', source: { document: '', page: null }, completeness: 'partial',
+      });
+      ctx.caseId = id;
+      ctx.tab = 'case';
+      ctx.editorPreferences.caseListOpen = true;
+      (ctx.editorPreferences.chapters ??= {})[chapter] = true;
     });
-    ctx.caseId = id;
-    ctx.tab = 'case';
-    ctx.editorPreferences.caseListOpen = true;
-    (ctx.editorPreferences.chapters ??= {})[chapter] = true;
-    ctx.changed();
-    await ctx.saveQueue.saveNow(ctx.draft.id);
-    ctx.render();
   }
 
   async function addCaseImage(file, upload) {
@@ -292,45 +313,50 @@ export function createStudioActions(ctx) {
     const id = uid('image');
     const path = `images/${uid('img')}.${dims.mime === 'image/png' ? 'png' : 'jpeg'}`;
     requireThat(ctx.draft === project && project.pack.cases.includes(item), 'Proiectul s-a schimbat. Alege din nou imaginea.');
-    ctx.remember();
-    project.files.set(path, new Blob([bytes], { type: dims.mime }));
-    item.images.push({ id, path, width: dims.width, height: dims.height, sha256, ...(role === 'comparison' || ctx.draft.pack.version === 2 ? { role } : {}) });
-    const viewState = ctx.caseView(targetId);
-    if (role === 'comparison') {
-      ctx.affectsV2();
-      viewState.comparisonId = uid('comparison');
-      item.comparisons = item.comparisons || [];
-      const label = file.name.replace(/\.(png|jpe?g)$/i, '').trim().slice(0, 120) || 'Comparație locală';
-      item.comparisons.push({ id: viewState.comparisonId, label, caseId: item.id, imageId: id });
-    } else {
-      viewState.imageId = id;
-      viewState.comparisonId = null;
-    }
-    ctx.changed();
-    await ctx.saveQueue.saveNow(ctx.draft.id);
-    ctx.render();
+    await commitMutation(() => {
+      project.files.set(path, new Blob([bytes], { type: dims.mime }));
+      item.images.push({ id, path, width: dims.width, height: dims.height, sha256, ...(role === 'comparison' || ctx.draft.pack.version === 2 ? { role } : {}) });
+      const viewState = ctx.caseView(targetId);
+      if (role === 'comparison') {
+        ctx.affectsV2();
+        viewState.comparisonId = uid('comparison');
+        item.comparisons = item.comparisons || [];
+        const label = file.name.replace(/\.(png|jpe?g)$/i, '').trim().slice(0, 120) || 'Comparație locală';
+        item.comparisons.push({ id: viewState.comparisonId, label, caseId: item.id, imageId: id });
+      } else {
+        viewState.imageId = id;
+        viewState.comparisonId = null;
+      }
+    });
     toast(role === 'comparison' ? 'Imaginea de comparație a fost adăugată.' : 'Imaginea a fost adăugată cazului.');
   }
 
   async function openImportedDraft(prepared, { id = prepared.pack.id, source = undefined } = {}) {
+    const hadStructured = Boolean(prepared.bank || prepared.pack.curriculum.chapterBanks?.length ||
+      prepared.pack.cases.some(item => item.structured));
     const pack = packWithoutAnswerBanks(prepared.pack);
     validatePack(pack);
     if (ctx.draft) await ctx.saveQueue.flushSaves(ctx.draft.id);
-    const existing = await loadDraft(ctx.db, id);
+    const existing = await loadDraft(await db(), id);
     const next = projectFromRecord({ id, source, pack, files: prepared.blobs });
     const use = async () => {
       if (ctx.draft) await ctx.saveQueue.flushSaves(ctx.draft.id);
-      const record = { ...next, storageToken: existing?.storageToken, legacy: Boolean(existing?.migrationError), updatedAt: Date.now() };
-      const previousFiles = existing?.storageToken ? new Map(existing.files.map(({ path, blob }) => [path, blob])) : new Map();
-      next.storageToken = await writeDraft(ctx.db, record, next.files, previousFiles);
+      const database = await db();
+      const latest = existing ? await loadDraft(database, id) : null;
+      const record = { ...next, storageToken: latest?.storageToken, legacy: Boolean(latest?.migrationError), updatedAt: Date.now() };
+      const previousFiles = latest?.storageToken ? new Map(latest.files.map(({ path, blob }) => [path, blob])) : new Map();
+      next.storageToken = await writeDraft(database, record, next.files, previousFiles);
       next.savedFiles = new Map(next.files);
       ctx.drafts = [...ctx.drafts.filter(row => row.id !== id), draftSummary(record)];
       ctx.openWorkspace(next, { persistedId: id });
       ctx.status('Salvat local');
       ctx.render();
-      toast('Pachet deschis în Studio.');
+      toast(hadStructured
+        ? 'Pachet deschis în Studio. Datele structurate vechi au fost transformate în notițe editabile.'
+        : 'Pachet deschis în Studio.');
     };
     if (!existing) { await use(); return; }
+    ctx.status('Salvat local');
     const dialog = modal('Înlocuiești proiectul local?', el('p', { class: 'modal-body' },
       'Există deja o schiță cu același identificator. Exportă schița curentă înainte, dacă vrei să păstrezi ambele versiuni.'), [
       button('Renunță', () => dialog.close(), 'button secondary'),
@@ -372,6 +398,7 @@ export function createStudioActions(ctx) {
       const entries = studyBackupPacks(archiveJson(files.get('backup.json')), files);
       requireThat(entries.length, 'Copia de siguranță conține doar progres. Deschide un ZIP care include materiale.');
       if (entries.length === 1) { await openBackupPack(entries[0]); return; }
+      ctx.status('Salvat local');
       chooseBackupPack(entries.map(entry => ({
         entry, title: backupPackTitle(entry), official: entry.id === coursePackId(entry.packId),
       })), act(openBackupPack));
@@ -383,26 +410,32 @@ export function createStudioActions(ctx) {
 
   async function exportDraft() {
     if (!ctx.draft && ctx.selectedDraftId) {
-      const record = await loadDraft(ctx.db, ctx.selectedDraftId);
+      const record = await loadDraft(await db(), ctx.selectedDraftId);
       requireThat(record, 'Schița nu mai este disponibilă.');
       ctx.draft = projectFromRecord(record);
       ctx.projects.set(record.id, ctx.draft);
     }
     requireThat(ctx.draft, 'Nu există un pachet deschis.');
     await ctx.saveQueue.flushSaves(ctx.draft.id);
+    const safeName = ctx.draft.pack.id.replace(/[:/\\]/g, '-');
     if (ctx.draft.conversionError) {
       const files = [{ name: 'pack.json', data: JSON.stringify(ctx.draft.pack, null, 2) }];
       for (const [path, blob] of ctx.draft.files) files.push({ name: path, data: blob });
       ctx.status('Se exportă originalul…');
-      const result = await archiveJob('write', { files });
-      const url = URL.createObjectURL(result.blob);
-      const a = el('a', { href: url, download: `${ctx.draft.pack.id}-${ctx.draft.pack.revision}-original.study.zip` });
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
-      ctx.status('Salvat local');
-      toast('Originalul a fost exportat pentru recuperare.');
+      try {
+        const result = await archiveJob('write', { files }, p => ctx.status(`Se exportă originalul (${Math.round(p * 100)}%)…`));
+        const url = URL.createObjectURL(result.blob);
+        const a = el('a', { href: url, download: `${safeName}-${ctx.draft.pack.revision}-original.study.zip` });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        ctx.status('Salvat local');
+        toast('Originalul a fost exportat pentru recuperare.');
+      } catch (error) {
+        ctx.status('Exportul a eșuat.');
+        throw error;
+      }
       return;
     }
     const packSnapshot = structuredClone(ctx.draft.pack);
@@ -421,21 +454,29 @@ export function createStudioActions(ctx) {
       typeof f.data === 'string' ? new TextEncoder().encode(f.data) : new Uint8Array(await f.data.arrayBuffer()),
     ])));
     const check = await validateFiles(new Map(pairs));
-    modal('Pachet valid pentru Study', el('div', { class: 'studio-validate' },
+    const dialog = modal('Pachet valid pentru Study', el('div', { class: 'studio-validate' },
       `${caseCount(check.pack.cases.length)} · ${check.pack.diagnoses.length} diagnostice\n${check.pack.cases.reduce((n, c) => n + c.annotations.length, 0)} repere vizuale\n\nImaginile și referințele au fost verificate. Exportul nu include progresul niciunui student.`), [
-      button('Înapoi', () => /** @type {HTMLDialogElement} */ (document.getElementById('modal')).close(), 'button secondary'),
-      button('Descarcă ZIP', act(async () => {
+      button('Înapoi', () => dialog.close(), 'button secondary'),
+      button('Descarcă ZIP', act(async event => {
+        const trigger = /** @type {HTMLButtonElement} */ (event.currentTarget);
+        trigger.disabled = true;
         ctx.status('Se exportă…');
-        const result = await archiveJob('write', { files });
-        const url = URL.createObjectURL(result.blob);
-        const a = el('a', { href: url, download: `${pack.id}-${pack.revision}.study.zip` });
-        document.body.append(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 30000);
-        /** @type {HTMLDialogElement} */ (document.getElementById('modal')).close();
-        ctx.status('Salvat local');
-        toast('Exportul pachetului a fost pornit.');
+        try {
+          const result = await archiveJob('write', { files }, p => ctx.status(`Se exportă (${Math.round(p * 100)}%)…`));
+          const url = URL.createObjectURL(result.blob);
+          const a = el('a', { href: url, download: `${safeName}-${pack.revision}.study.zip` });
+          document.body.append(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+          dialog.close();
+          ctx.status('Salvat local');
+          toast('Exportul pachetului a fost pornit.');
+        } catch (error) {
+          ctx.status('Exportul a eșuat.');
+          trigger.disabled = false;
+          throw error;
+        }
       })),
     ]);
   }

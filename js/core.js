@@ -167,6 +167,17 @@ export function caseLabel(pack, item) {
   return diagnosis ? `${item.title} · ${diagnosis.label}` : item.title;
 }
 
+export function caseSearchText(pack, item, diagnosisIndex = null) {
+  const diagnoses = diagnosisIndex || new Map(pack.diagnoses.map(d => [d.id, d]));
+  const chapter = pack.curriculum?.chapters?.find(row => row.id === item.chapterId)?.label || item.chapterId || '';
+  const diagnosisText = (item.diagnosisIds || []).flatMap(id => {
+    const entry = diagnoses.get(id);
+    return entry ? [entry.label, ...(entry.keywords || [])] : [];
+  });
+  const sectionText = (item.sections || []).flatMap(section => (section.items || []).map(row => row.text));
+  return [item.title, item.referenceText, chapter, ...diagnosisText, ...sectionText].join(' ');
+}
+
 export function bytesLabel(bytes = 0) {
   if (bytes < 1000) return `${Math.round(bytes)} B`;
   return bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`;
