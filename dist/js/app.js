@@ -18,7 +18,7 @@ import { packWithoutAnswerBanks } from './pack-compat.js';
 import { defaultPackAction, defaultPackBaseUrl, downloadDefaultPack, fetchDefaultPackManifest,
   validateDefaultPackContents } from './default-pack.js';
 
-const state={packs:[],activeId:null,progress:{},selfAssessments:{},bookmarks:[],visited:[],session:null,starter:null,defaultPack:null,offlineReady:false,registration:null,prompt:null,route:'library',page:0,chapter:'all',query:'',onlyBookmarks:false,updateChecking:false,viewerMode:'fit'};
+const state={packs:[],activeId:null,progress:{},selfAssessments:{},bookmarks:[],visited:[],session:null,starter:null,defaultPack:null,registration:null,prompt:null,route:'library',page:0,chapter:'all',query:'',onlyBookmarks:false,updateChecking:false,viewerMode:'fit'};
 const navPreferenceKey='radioeasy-study-nav-collapsed';
 const narrowNav=matchMedia('(max-width: 950px)');
 let navPreference;
@@ -40,9 +40,9 @@ function chapterLabel(pack,id){return pack.curriculum.chapters.find(row=>row.id=
 function pct(n,total){return total?Math.round(n/total*100):0;}
 function bar(value){const fill=el('span');fill.style.width=`${Math.max(0,Math.min(100,value))}%`;return el('div',{class:'thin-progress'},fill);}
 function heading(title,description,action=null){return el('header',{class:'page-head'},el('div',{},el('h1',{},title),description?el('p',{},description):null),action);}
-function stat(label,value,hint=null){return el('div',{class:'stat'},el('div',{},el('div',{class:'stat-label'},label),el('div',{class:'stat-value'},value),hint?el('small',{class:'stat-hint'},hint):null));}
+function stat(label,value,title=null){return el('div',{class:'stat'},el('div',{},el('div',{class:'stat-label',title},label),el('div',{class:'stat-value'},value)));}
 const DUE_LABEL = 'De repetat acum';
-const DUE_HINT = 'Exerciții deja făcute, ajunse la data de repetare.';
+const DUE_TITLE = 'Exerciții (Diagnostic/Interpretare completă) deja făcute care ar trebui repetate pentru a nu uita materia. Timpul după care un exercițiu ar trebui repetat depinde dacă răspunsul tău a fost greșit - 10 min - sau corect - în 1 zi, apoi 3 zile, apoi se dublează (6, 12, 24, 48), până la 90 de zile.';
 function noPack(){return el('div',{class:'empty-state'},el('div',{class:'round-icon'},icon('book',25)),el('h2',{},'Mai întâi, un pachet.'),el('p',{},'Adaugă materialele tale pentru a începe să studiezi și să exersezi.'),link('Deschide biblioteca','#library','button'));}
 function exerciseLabel(q){return EXERCISE_LABELS[q.kind];}
 function coverageLabel(item){return item.completeness==='diagnosis-only'?'Doar diagnostic':item.completeness==='full'?'Explicație completă':'Explicație parțială';}
@@ -152,7 +152,7 @@ function renderLibrary(main){
   const pack=record.pack,learned=pack.cases.filter(item=>state.visited.includes(visitKey(record,item))).length;
   const { diagnoses, assessed } = progressData(record);
   const { attempts, correct, due } = progressTotals(diagnoses, assessed);
-  main.append(el('div',{class:'stats-row'},stat('Cazuri disponibile',pack.cases.length),stat('Cazuri citite',learned),stat('Diagnostice corecte',attempts?`${pct(correct,attempts)}%`:'-'),stat(DUE_LABEL,due,DUE_HINT)));
+  main.append(el('div',{class:'stats-row'},stat('Cazuri disponibile',pack.cases.length),stat('Cazuri citite',learned),stat('Diagnostice corecte',attempts?`${pct(correct,attempts)}%`:'-'),stat(DUE_LABEL,due,DUE_TITLE)));
   const next=pack.cases.find(item=>!state.visited.includes(visitKey(record,item))) || pack.cases[0];
   main.append(el('section',{class:'hero-pack'},el('div',{class:'hero-copy'},el('h2',{},pack.title),el('p',{},`${pack.cases.length} cazuri, organizate în ${pack.curriculum.chapters.length} capitole.`),el('div',{class:'button-row'},link(['Continuă studiul',icon('arrow',16)],`#case/${next.id}`,'button'),link('Toate cazurile','#cases','button ghost'))),el('a',{href:`#case/${next.id}`,class:'hero-image'},imageThumb(record,next))));
   main.append(el('div',{class:'section-head'},el('h2',{},'Explorează pe capitole')));
@@ -721,7 +721,7 @@ function renderProgress(main) {
     stat('Cazuri autoevaluate', assessed.length),
     stat('Media ultimelor autoevaluări', mean === null ? '—' : scoreLabel(mean)),
     stat('Diagnostice corecte', attempts ? pct(correct, attempts) + '%' : '—'),
-    stat(DUE_LABEL, due, DUE_HINT)));
+    stat(DUE_LABEL, due, DUE_TITLE)));
 
   const chapterRows = pack.curriculum.chapters.map(chapter => {
     const all = pack.cases.filter(item => item.chapterId === chapter.id);
@@ -737,7 +737,7 @@ function renderProgress(main) {
     el('div', { class: 'table-wrap' }, el('table', { class: 'table' },
       el('thead', {}, el('tr', {}, ...['Capitol', 'Cazuri citite', 'Diagnostice corecte', 'Autoevaluări']
         .map(label => el('th', { scope: 'col' }, label)),
-      el('th', { scope: 'col' }, DUE_LABEL, el('small', { class: 'stat-hint' }, DUE_HINT)))),
+      el('th', { scope: 'col', title: DUE_TITLE }, DUE_LABEL))),
       el('tbody', {}, ...chapterRows)))));
 
   const review = [...diagnoses, ...assessed].filter(row => !row.progress.lastCorrect)
@@ -760,17 +760,19 @@ function renderProgress(main) {
 async function renderSettings(main,token){
   main.append(heading('Date & instalare','Copie de siguranță, instalare și materiale.'));
   const lastExport=await getMeta('lastExportAt',0);
-  const [currentBuild,latest]=await Promise.all([activeBuildId(),latestRelease()]);
+  const [currentBuild,latest,packManifest]=await Promise.all([activeBuildId(),latestRelease(),refreshDefaultPack().catch(()=>state.defaultPack)]);
   if(token!==renderToken)return;
+  const installedPack=state.packs.find(row=>isCoursePack(row));
   const backup=el('section',{class:'settings-card'},el('h2',{},icon('download',19),'Copie de siguranță'),el('p',{},'Salvează progresul într-un fișier. Pentru imagini și explicații, folosește copia completă.'),
     el('div',{class:'detail-row'},el('span',{},'Ultima copie'),el('strong',{},dateLabel(lastExport))),
     el('div',{class:'detail-row'},el('span',{},'Build activ'),el('strong',{},currentBuild||'Se inițializează')),
     el('div',{class:'detail-row'},el('span',{},'Ultimul build publicat'),el('strong',{},latest?.buildId||'Nu poate fi verificat')),
+    el('div',{class:'detail-row'},el('span',{},'Pachet de curs instalat'),el('strong',{},installedPack?`versiunea ${installedPack.pack.revision}`:'Neinstalat')),
+    el('div',{class:'detail-row'},el('span',{},'Ultimul pachet publicat'),el('strong',{},packManifest?`versiunea ${packManifest.revision}`:'Nu poate fi verificat')),
     el('div',{class:'button-row'},button([icon('download',15),'Salvează progresul'],act(exportProgress)),button('Salvează tot, cu imagini',act(exportFull),'button secondary',{disabled:!state.packs.length})),
     el('div',{class:'button-row'},button([icon('upload',15),'Restaurează dintr-o copie'],()=>document.getElementById('backup-input').click(),'button ghost')),
     el('p',{class:'field-help'},'Fișierul de progres nu include imaginile. Copia completă le include.'));
   const install=el('section',{class:'settings-card'},el('h2',{},icon('plus',19),'Instalează RadioEasy'),el('p',{},'Deschide linkul direct în browser, apoi adaugă aplicația. Importă materialele din aplicația instalată pentru a păstra studiul în același loc.'),
-    el('div',{class:'detail-row'},el('span',{},'Funcționează fără internet'),el('strong',{},state.offlineReady?'Da':'Nu încă')),
     button([icon('refresh',15),el('span',{'aria-live':'polite'},updateCheckLabel())],act(()=>checkForUpdates()),'button secondary update-check',{disabled:state.updateChecking}),
     button('Reîncarcă forțat',act(async()=>{
       if(state.session && !state.session.finished){toast('Încheie sesiunea înainte de repararea actualizării.',true);return;}
@@ -1127,10 +1129,9 @@ function setupOffline(){
     state.registration=registration;
     registration.addEventListener('updatefound',()=>{const incoming=registration.installing;incoming?.addEventListener('statechange',()=>{if(incoming.state==='installed' && navigator.serviceWorker.controller){if(!state.session || state.session.finished)render().catch(()=>{});}});});
     navigator.serviceWorker.ready.then(()=>{
-      state.offlineReady=true;if(state.route==='settings')render().catch(()=>{});
       registration.update().catch(()=>{});
     });
-  }).catch(()=>{state.offlineReady=false;});
+  }).catch(()=>{});
 }
 
 async function boot(){
