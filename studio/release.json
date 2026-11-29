@@ -1,6 +1,6 @@
 {
   "app": "radioeasy-studio",
-  "version": "0.5.1",
+  "version": "1.0.0",
   "buildId": "e28cf4c4ca78",
   "files": [
     {
@@ -146,7 +146,7 @@
     {
       "path": "sw.js",
       "bytes": 1678,
-      "sha256": "ae1921eb235bbed4c6ed6e3ce86cc7caf97b3f92a3efb18c00a7944eff414ac8"
+      "sha256": "1a002b815192210ed2e724191748f72c5caba970fd49c0b772dbef15c816857a"
     }
   ],
   "totalBytes": 375540

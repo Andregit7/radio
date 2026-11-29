@@ -1,6 +1,6 @@
 {
   "app": "radioeasy-study",
-  "version": "0.5.1",
+  "version": "1.0.0",
   "buildId": "df93b290da4f",
   "files": [
     {
@@ -141,7 +141,7 @@
     {
       "path": "sw.js",
       "bytes": 1868,
-      "sha256": "5aa22aa09ca11a4f1e46810f44bd4d7c3af8fccd6304f58bd1e6e84a9ff7e1a1"
+      "sha256": "814708df9643363b5aaf06b8ee446c6c02a0a7ae73be0f5e8db64f5bb1ffcedb"
     }
   ],
   "totalBytes": 318752
