@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.0.1';
 export const DAY = 86_400_000;
 export const SECTION_LABELS = Object.freeze({
   examination: 'Tipul examinării', projection: 'Incidență', findings: 'Semiologie',
@@ -38,6 +38,27 @@ export function shuffled(values, random = Math.random) {
 }
 
 export const progressKey = (packId, questionId, kind = 'catalogue') => `${packId}|${questionId}|${kind}`;
+
+// A bounded, deterministic content digest. It must fit `validateLearning`
+// (signature <= 20000 chars) even for a long reference, and it must be stable
+// across sessions, so it is a plain FNV-1a over UTF-16 code units.
+export function contentDigest(text) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `${hash.toString(16).padStart(8, '0')}:${text.length}`;
+}
+
+// Note-only diagnosis questions carry their reference notes instead of answer
+// IDs. Trimmed, ordered, empties dropped: a reworded reference invalidates the
+// record, a change elsewhere does not.
+export function referenceSignature(notes) {
+  const normalised = (notes || []).map(note => String(note ?? '').trim()).filter(Boolean);
+  return JSON.stringify(['notes', contentDigest(JSON.stringify(normalised)), normalised.length]);
+}
+
 export function questionSignature(question) {
   // The catalogue/MCQ output stays byte-identical so v0.1.0 progress survives.
   if(question.kind==='structured')
@@ -52,6 +73,7 @@ export function questionSignature(question) {
   if(question.kind==='matching')
     return JSON.stringify(['matching',question.sectionId,question.prompt,
       [...question.pairs].sort((a,b)=>a.regionId.localeCompare(b.regionId)).map(row=>[row.regionId,row.itemId])]);
+  if(question.referenceNotes?.length)return referenceSignature(question.referenceNotes);
   return JSON.stringify([question.kind,question.sectionId,question.prompt,[...question.correctOptionIds].sort(),
     (question.options || []).map(row=>[row.id,row.label]).sort((a,b)=>a[0].localeCompare(b[0]))]);
 }
@@ -153,4 +175,10 @@ export function bytesLabel(bytes = 0) {
 export function dateLabel(timestamp) {
   if (!timestamp) return 'Niciodată';
   return new Intl.DateTimeFormat('ro', { dateStyle: 'medium', timeStyle: 'short' }).format(timestamp);
+}
+
+export function caseCount(count){
+  if(count===1)return '1 caz';
+  const remainder=count%100;
+  return count+(count>=20 && (remainder===0 || remainder>=20)?' de cazuri':' cazuri');
 }

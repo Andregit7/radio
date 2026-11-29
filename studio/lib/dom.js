@@ -44,14 +44,26 @@ export function icon(name,size=20){
 }
 let toastTimer;
 export function toast(message,error=false){const target=document.getElementById('notice');target.textContent=message;target.className=`toast visible ${error?'error':''}`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>target.classList.remove('visible'),5500);}
-export function modal(title,body,actions=[],{stacked=false}={}){
+const modalCleanup=new WeakMap();
+export function modal(title,body,actions=[],{stacked=false,className='',onDispose}={}){
   const dialog=stacked?el('dialog'):document.getElementById('modal');
+  modalCleanup.get(dialog)?.();
+  const dispose=()=>{
+    dialog.removeEventListener('close',closed);
+    modalCleanup.delete(dialog);
+    if(className)dialog.classList.remove(className);
+    onDispose?.();
+    if(stacked)dialog.remove();
+  };
+  const closed=()=>{if(!dialog.open)dispose();};
+  dialog.setAttribute('aria-label',title);
+  if(className)dialog.classList.add(className);
   dialog.replaceChildren(el('div',{class:'modal-head'},el('h2',{},title),button(icon('close'),()=>dialog.close(),'icon-button',{'aria-label':'Închide'})),body,el('div',{class:'modal-actions'},...actions));
-  if(stacked && !dialog.isConnected){
-    document.body.append(dialog);
-    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-  }
-  if(!dialog.open)dialog.showModal();return dialog;
+  if(stacked)document.body.append(dialog);
+  if(!dialog.open)dialog.showModal();
+  dialog.addEventListener('close',closed);
+  modalCleanup.set(dialog,dispose);
+  return dialog;
 }
 
 export function observationFieldControls(fields, values, setValue, { scoreableOnly = false } = {}) {

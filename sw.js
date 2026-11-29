@@ -1,5 +1,5 @@
 /* Versioned, atomic app-shell cache. Imported materials live only in IndexedDB. */
-const VERSION='1.0.0-6d84b014123b';
+const VERSION='1.0.1-f0e52a9e78a8';
 const PREFIX=`radioeasy-shell:${self.registration.scope}:`;
 // Caches created under the app's former name would otherwise stay on disk forever.
 const RETIRED_PREFIX='radia-shell:';
@@ -8,7 +8,11 @@ const FILES=['./','./index.html','./styles.css','./manifest.webmanifest','./rele
   './js/app.js','./js/core.js','./js/schema.js','./js/zip.js','./js/archive.js','./js/archive-worker.js','./js/storage.js','./js/dom.js','./js/credits.js','./js/annotation-view.js','./js/appearance.js','./js/viewer.js','./js/case-interpretation.js','./js/exercises.js','./js/pack-compat.js','./js/default-pack.js'];
 self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(CACHE);await cache.addAll(FILES.map(path=>new Request(new URL(path,self.registration.scope),{cache:'reload'})));})()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const name of await caches.keys())if((name.startsWith(PREFIX) || name.startsWith(RETIRED_PREFIX)) && name!==CACHE)await caches.delete(name);await self.clients.claim();})()));
-self.addEventListener('message',event=>{if(event.data?.type==='ACTIVATE_UPDATE')self.skipWaiting();});
+self.addEventListener('message',event=>{
+  if(event.data?.type==='ACTIVATE_UPDATE')self.skipWaiting();
+  // The page asks the controlling worker which build it is actually running.
+  if(event.data?.type==='BUILD_ID' && event.ports?.[0])event.ports[0].postMessage({buildId:VERSION.match(/([0-9a-f]{12})$/)?.[1] || VERSION});
+});
 self.addEventListener('fetch',event=>{
   const request=event.request,url=new URL(request.url);
   if(request.method!=='GET' || url.origin!==self.location.origin)return;

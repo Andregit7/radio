@@ -53,6 +53,10 @@ export function availableExercises(pack, { chapterIds = [] } = {}) {
       kind: 'catalogue',
       prompt: SECTION_PROMPTS.diagnosis,
       correctOptionIds: [],
+      // The reference notes are the only content this question has, so they are
+      // the fingerprint: editing them must invalidate a previous result.
+      referenceNotes: presentSections(item).find(section => section.id === 'diagnosis').items
+        .map(row => row.text.trim()).filter(Boolean),
     });
   }
   return { catalogue, interpretation: cases.map(interpretationExercise).filter(Boolean) };

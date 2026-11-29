@@ -394,8 +394,10 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
         updateAnnotation(mark => { mark.style = { ...mark.style, color: value }; }, { reselection: true });
       }
     };
-    const pickColour = String(settings.color ?? 'auto').toLowerCase();
-    const faceColour = pickColour === 'auto' ? 'auto' : String(currentColour).toLowerCase();
+    const pickColour = row || state.pending ? String(currentColour).toLowerCase() : String(settings.color ?? 'auto').toLowerCase();
+    // A selected mark shows the colour it actually renders with; the automatic
+    // drawing preference applies to new marks, not to an existing one.
+    const faceColour = pickColour;
     const colourLabel = value => {
       if (value === 'auto') return 'Culoare automată';
       const index = MARK_PALETTE.indexOf(value);
@@ -502,7 +504,12 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
 
   function relabel() {
     refreshLabels();
-    for (const row of item.annotations) row.label = annotationLabels.get(row.id);
+    // Only generated labels are rewritten; an authored label survives a reorder.
+    for (const row of item.annotations) {
+      const generated = row.label === undefined || row.label === annotationLabels.get(row.id) ||
+        /^\d+$/.test(String(row.label));
+      if (generated) row.label = annotationLabels.get(row.id);
+    }
     item.annotations = ordered;
   }
 
@@ -1215,7 +1222,7 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
   window.addEventListener('pointerup', endMarquee);
   window.addEventListener('pointercancel', endMarquee);
 
-  const noteContent = renderNotes({ observationControls, removeObservation, refreshObservationOrder: paint });
+  const noteContent = renderNotes({ observationControls, removeObservation, refreshObservationOrder: () => { relabel(); paint(); } });
   if (noteContent) notes.append(noteContent);
   notes.addEventListener('input', event => {
     const input = event.target.closest('textarea');
@@ -1237,7 +1244,9 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     if (row) selectObservation(row.dataset.observationId);
   });
   notes.addEventListener('dblclick', event => {
-    if (event.target.closest('button, input, select, label, a')) return;
+    // Same exclusions as click: a double-click inside a note selects text, it
+    // must not also change the workbench selection.
+    if (event.target.closest('button, input, textarea, select, label, a')) return;
     const row = event.target.closest('[data-observation-id]');
     if (row) selectObservation(row.dataset.observationId, true);
   });

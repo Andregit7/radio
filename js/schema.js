@@ -7,12 +7,17 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const text = (value, max = 20000) => typeof value === 'string' && value.length <= max;
 const id = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/.test(value) && !['__proto__', 'prototype', 'constructor'].includes(value);
 const list = (value, max) => Array.isArray(value) && value.length <= max;
-const unique = rows => new Set(rows.map(row => row.id)).size === rows.length;
+// Total: a primitive entry cannot throw here. Callers that need objects test
+// for them explicitly with `object`, in the same requireThat that reads the list.
+const unique = rows => Array.isArray(rows) && rows.every(row => row !== null && typeof row === 'object') &&
+  new Set(rows.map(row => row.id)).size === rows.length;
 const strings = (rows, max = 100) => list(rows, max) && rows.every(value => text(value, 400));
 const range = value => Number.isFinite(value) && value >= 0 && value <= 1;
 const oneOf = (value, values) => values.includes(value);
 export const safePath = value => typeof value === 'string' && value.length <= 220 &&
-  /^[a-zA-Z0-9_./-]+$/.test(value) && !value.startsWith('/') && !value.includes('..') && !value.includes('//') && !value.endsWith('/');
+  /^[a-zA-Z0-9_./-]+$/.test(value) && !value.startsWith('/') && !value.includes('..') && !value.includes('//') &&
+  !value.endsWith('/') && value.split('/').every(segment => segment && segment !== '.') &&
+  !/\\/.test(value);
 
 export const coursePackId = packId => `~course:${packId}`;
 export const restoredPackId = (packId, slot = 1) => `~restored:${packId}${slot === 1 ? '' : `~${slot}`}`;
@@ -197,7 +202,7 @@ export function validatePack(raw) {
   });
   const banks = new Map(chapterBanks.map(bank => [bank.chapterId, { ...bank, index: bankIndex(bank) }]));
   const scopes = curriculum.scopes || [{ id: 'all', label: 'Toată materia', chapterIds: [...chapterIds] }];
-  requireThat(list(scopes, 30) && unique(scopes) && scopes.every(row => id(row.id) && text(row.label, 160) && list(row.chapterIds, 50) && row.chapterIds.length && row.chapterIds.every(v => chapterIds.has(v))), 'Domenii de examen invalide.');
+  requireThat(list(scopes, 30) && scopes.every(object) && unique(scopes) && scopes.every(row => id(row.id) && text(row.label, 160) && list(row.chapterIds, 50) && row.chapterIds.length && row.chapterIds.every(v => chapterIds.has(v))), 'Domenii de examen invalide.');
   requireThat(list(raw.diagnoses, LIMITS.diagnoses) && raw.diagnoses.every(object) && unique(raw.diagnoses), 'Catalog de diagnostice invalid.');
   const diagnoses = new Map(raw.diagnoses.map(row => {
     requireThat(id(row.id) && text(row.label, 400) && row.label.trim() &&
@@ -206,25 +211,28 @@ export function validatePack(raw) {
     requireThat(strings(keywords), 'Cuvinte-cheie invalide în catalogul de diagnostice.');
     return [row.id, {id:row.id,label:row.label,chapterIds:[...row.chapterIds],keywords:[...keywords]}];
   }));
-  requireThat(list(raw.cases, LIMITS.cases) && raw.cases.length && unique(raw.cases), 'Lista de cazuri este goală sau invalidă.');
+  requireThat(list(raw.cases, LIMITS.cases) && raw.cases.length && raw.cases.every(object) && unique(raw.cases), 'Lista de cazuri este goală sau invalidă.');
   const assets = new Map();
   const cases = raw.cases.map(item => {
     requireThat(object(item) && id(item.id) && chapterIds.has(item.chapterId) && text(item.title, 200) && list(item.diagnosisIds, 20) && item.diagnosisIds.every(v => diagnoses.has(v)), 'Caz cu identificare sau diagnostic invalid.');
-    requireThat(list(item.images, 8) && item.images.length && unique(item.images), 'Imaginile cazului sunt invalide.');
+    requireThat(list(item.images, 8) && item.images.length && item.images.every(object) && unique(item.images), 'Imaginile cazului sunt invalide.');
     const images = item.images.map(image => {
       requireThat(object(image) && id(image.id) && safePath(image.path) && /^images\/.+\.(png|jpe?g)$/i.test(image.path), 'Sunt acceptate numai imagini PNG/JPEG în directorul images/.');
       requireThat(Number.isInteger(image.width) && Number.isInteger(image.height) && image.width > 0 && image.height > 0 && image.width * image.height <= LIMITS.pixels, 'Dimensiuni de imagine invalide.');
       requireThat(!image.sha256 || /^[a-f0-9]{64}$/i.test(image.sha256), 'Sumă de control invalidă.');
       if (image.role !== undefined) requireThat(v2, 'Rolurile imaginilor necesită pachetul versiunea 2.');
       requireThat(image.role === undefined || oneOf(image.role, ['primary', 'comparison']), 'Rol de imagine invalid.');
-      if (assets.has(image.path)) requireThat(assets.get(image.path).width === image.width && assets.get(image.path).height === image.height && assets.get(image.path).sha256 === image.sha256, 'Imagine reutilizată cu metadate contradictorii.');
-      const clean = { id: image.id, path: image.path, width: image.width, height: image.height, ...(v2 ? { role: image.role || 'primary' } : {}), ...(image.sha256 ? {sha256:image.sha256.toLowerCase()} : {}) };
+      // Normalized once, before the reuse comparison, so an uppercase digest in
+      // one row and a lowercase digest in another describe the same image.
+      const digest = image.sha256 ? image.sha256.toLowerCase() : undefined;
+      if (assets.has(image.path)) requireThat(assets.get(image.path).width === image.width && assets.get(image.path).height === image.height && assets.get(image.path).sha256 === digest, 'Imagine reutilizată cu metadate contradictorii.');
+      const clean = { id: image.id, path: image.path, width: image.width, height: image.height, ...(v2 ? { role: image.role || 'primary' } : {}), ...(digest ? {sha256:digest} : {}) };
       assets.set(image.path, clean); return clean;
     });
     if (v2) requireThat(images.some(image => image.role === 'primary'), 'Fiecare caz are nevoie de cel puțin o imagine principală.');
-    requireThat(list(item.sections, 6) && unique(item.sections), 'Secțiunile cazului sunt invalide.');
+    requireThat(list(item.sections, 6) && item.sections.every(object) && unique(item.sections), 'Secțiunile cazului sunt invalide.');
     const sections = item.sections.map(section => {
-      requireThat(SECTION_IDS.includes(section.id) && text(section.label, 120) && list(section.items, 100) && unique(section.items), 'Secțiune nesuportată.');
+      requireThat(SECTION_IDS.includes(section.id) && text(section.label, 120) && list(section.items, 100) && section.items.every(object) && unique(section.items), 'Secțiune nesuportată.');
       requireThat(section.items.every(row => object(row) && id(row.id) && text(row.text)), 'Text sau identificator invalid.');
       return { id: section.id, label: section.label, items: section.items.map(row => {
         const clean = { id: row.id, text: row.text };
@@ -243,9 +251,9 @@ export function validatePack(raw) {
     requireThat(unique(annotations), 'Identificatori de adnotări duplicați.');
     if (!v2) requireThat(item.comparisons === undefined && item.structured === undefined, 'Comparațiile și observațiile structurate necesită pachetul versiunea 2.');
     const comparisons = (item.comparisons || []);
-    requireThat(list(comparisons, 8) && unique(comparisons), 'Comparațiile cazului sunt invalide.');
+    requireThat(list(comparisons, 8) && comparisons.every(object) && unique(comparisons), 'Comparațiile cazului sunt invalide.');
     const cleanComparisons = comparisons.map(row => {
-      requireThat(object(row) && id(row.caseId) && id(row.imageId) && text(row.label, 120) && row.label.trim(), 'Referință de comparație invalidă.');
+      requireThat(object(row) && id(row.id) && id(row.caseId) && id(row.imageId) && text(row.label, 120) && row.label.trim(), 'Referință de comparație invalidă.');
       return { id: row.id, label: row.label, caseId: row.caseId, imageId: row.imageId };
     });
     const findings = sections.find(section => section.id === 'findings');
@@ -333,7 +341,7 @@ export function validateQuestions(raw, pack) {
   if (raw == null) return null;
   requireThat(object(raw) && raw.format === 'radiology-question-bank' && (raw.version === 1 || raw.version === 2) && raw.packId === pack.id && raw.revision === pack.revision, 'Banca de întrebări nu corespunde versiunii pachetului.');
   requireThat(raw.version === 1 || pack.version === 2, 'Întrebările scrise necesită un pachet versiunea 2.');
-  requireThat(list(raw.items, LIMITS.questions) && unique(raw.items), 'Bancă de întrebări invalidă.');
+  requireThat(list(raw.items, LIMITS.questions) && raw.items.every(object) && unique(raw.items), 'Bancă de întrebări invalidă.');
   const cases = new Set(pack.cases.map(row => row.id));
   const items = raw.items.map(row => {
     requireThat(object(row) && id(row.id) && cases.has(row.caseId) && text(row.prompt, 2000) && row.prompt.trim(), 'Întrebare invalidă.');
@@ -344,7 +352,7 @@ export function validateQuestions(raw, pack) {
       return { id:row.id,caseId:row.caseId,kind:'written',sectionId:row.sectionId,prompt:row.prompt,rubric:row.rubric };
     }
     requireThat(row.kind === 'mcq' && text(row.feedback || '', 10000), 'Întrebare invalidă.');
-    requireThat(list(row.options, 8) && row.options.length >= 2 && unique(row.options) && row.options.every(o => id(o.id) && text(o.label, 1500) && o.label.trim() && text(o.feedback || '', 4000)), 'Opțiuni invalide sau necompletate.');
+    requireThat(list(row.options, 8) && row.options.length >= 2 && row.options.every(object) && unique(row.options) && row.options.every(o => id(o.id) && text(o.label, 1500) && o.label.trim() && text(o.feedback || '', 4000)), 'Opțiuni invalide sau necompletate.');
     requireThat(new Set(row.options.map(o=>o.label.trim().toLocaleLowerCase('ro'))).size===row.options.length, 'Opțiuni de răspuns duplicate.');
     const options = new Set(row.options.map(o => o.id));
     requireThat(list(row.correctOptionIds, 8) && row.correctOptionIds.length > 0 && row.correctOptionIds.every(v => options.has(v)) && new Set(row.correctOptionIds).size === row.correctOptionIds.length, 'Cheie de răspuns invalidă.');

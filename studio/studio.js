@@ -1,5 +1,6 @@
+import {openStudioDatabase,listDraftSummaries,loadDraft,writeDraft,eraseDraft,draftSummary} from './draft-storage.js';
 import {el,button,icon,badge,toast,modal} from './lib/dom.js';
-import {SECTION_LABELS,normalise,searchCatalogue,caseLabel,caseTitle,caseTitles,diagnosisRank} from './lib/core.js';
+import {caseCount,SECTION_LABELS,normalise,searchCatalogue,caseLabel,caseTitle,caseTitles,diagnosisRank} from './lib/core.js';
 import {LIMITS,validatePack,validateFiles,imageDimensions,requireThat,parseJSON,studyBackupPacks,coursePackId} from './lib/schema.js';
 import {packWithoutAnswerBanks} from './lib/pack-compat.js';
 import {defaultPackBaseUrl,defaultPackAction,fetchDefaultPackManifest,downloadDefaultPack,validateDefaultPackContents} from './lib/default-pack.js';
@@ -9,8 +10,12 @@ import {caseComparisonLayers,caseInterpretation} from './lib/case-interpretation
 import {annotationWorkbench} from './annotation-workbench.js';
 import {studioLanding,studioWorkspaceHeader,chooseBackupPack} from './landing.js';
 
-let db,drafts=[],draft=null,caseId=null,tab='case',saveTimer,saveGeneration=0,undoSnapshot=null,pendingChapterId=null;
+let db,drafts=[],draft=null,caseId=null,tab='case',selectedDraftId=null,undoSnapshot=null,pendingChapterId=null;
 let showStudioMenu=true,pendingUpload=null,workbench=null,saveMessage='Salvat local';
+// Every project opened in this session, keyed by draft id. A write reads its
+// project from here by id, never from whichever draft happens to be open when a
+// timer or a completion callback fires.
+const projects=new Map();
 const caseViews=new Map();
 const navPreferenceKey='radioeasy-studio-nav-collapsed';
 let sidebarCollapsed=false;
@@ -41,15 +46,31 @@ function refreshUpdateControls(){
     node.disabled=updateChecking||courseChecking;
   }
 }
+// Same identity contract as Study: the controlling worker reports its build,
+// and an older worker falls back to the in-scope release.json it serves.
+function controllerBuild(controller,timeout=1500){
+  return new Promise(resolve=>{
+    if(!controller)return resolve({state:'uncontrolled'});
+    const channel=new MessageChannel(),timer=setTimeout(()=>{channel.port1.close();resolve({state:'unknown'});},timeout);
+    channel.port1.onmessage=event=>{
+      clearTimeout(timer);channel.port1.close();
+      resolve(typeof event.data?.buildId==='string'?{state:'known',buildId:event.data.buildId}:{state:'unknown'});
+    };
+    try{controller.postMessage({type:'BUILD_ID'},[channel.port2]);}
+    catch{clearTimeout(timer);resolve({state:'unknown'});}
+  });
+}
 async function activeBuildId(){
+  const controller=navigator.serviceWorker?.controller;
+  if(!controller)return {state:'uncontrolled'};
+  const answer=await controllerBuild(controller);
+  if(answer.state!=='unknown')return answer;
   try{
-    const scope=registration?.scope || new URL('./',location.href).href;
-    const prefix=`radioeasy-studio:${scope}`;
-    const key=(await caches.keys()).find(name=>name.startsWith(prefix));
-    if(key)return key.slice(prefix.length).match(/-([0-9a-f]{12})$/)?.[1] || null;
-    const response=await caches.match(new URL('./release.json',document.baseURI).href);
-    return response ? (await response.json()).buildId || null : null;
-  }catch{return null;}
+    const response=await fetch(new URL('./release.json',document.baseURI),{cache:'no-store'});
+    if(!response.ok || navigator.serviceWorker.controller!==controller)return {state:'unknown'};
+    const data=await response.json();
+    return typeof data.buildId==='string'?{state:'known',buildId:data.buildId}:{state:'unknown'};
+  }catch{return {state:'unknown'};}
 }
 async function latestRelease(){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
@@ -83,51 +104,83 @@ function waitForInstalledWorker(target,timeout=15000){
   });
 }
 function reloadForUpdate(){
+  // Every reload path funnels here, so a controlled reload happens exactly once.
   if(swReloading)return;
   swReloading=true;location.reload();
 }
+// One decision point for every update transition: explicit activation,
+// an unsolicited `controllerchange`, and a force refresh all pass through here.
+// Concurrent requests coalesce into one attempt, the active draft is drained
+// immediately before the reload, and a rejected write leaves the editor mounted
+// with the user's text. `swReloading` is set only on the successful path.
+let transition=null;
+async function updateTransition(reason){
+  if(swReloading)return 'reloaded';
+  if(transition)return transition;
+  // A mark waiting to be bound is real work the user can see; a reload would
+  // discard it silently.
+  if(!canLeaveCase())return 'guarded';
+  transition=(async()=>{
+    // Editing stays possible while a worker activates, so this drain happens
+    // immediately before the reload and sees every edit made during the wait.
+    try{
+      let id;
+      do{id=draft?.id;await flushSaves(id);}while(draft?.id!==id);
+    }
+    catch(error){toast(`Proiectul nu a putut fi salvat. ${error.message}`,true);return 'refused';}
+    if(!canLeaveCase())return 'guarded';
+    reloadForUpdate();
+    return 'reloaded';
+  })();
+  try{return await transition;}finally{transition=null;}
+}
 async function forceRefresh(){
-  try{await saveNow();}catch{toast('Proiectul nu a putut fi salvat. Verifică spațiul liber și încearcă din nou.',true);return false;}
-  try{const current=await navigator.serviceWorker.getRegistration();await current?.unregister();}catch{}
-  reloadForUpdate();return true;
+  const outcome=await updateTransition('force');
+  return outcome==='reloaded';
 }
-async function registerBuild(buildId){
-  try{
-    const worker=await navigator.serviceWorker.register(new URL(`./sw.js?build=${encodeURIComponent(buildId)}`,document.baseURI).href,{scope:'./',updateViaCache:'none'});
-    registration=worker;return worker;
-  }catch{return null;}
+let activationRequest=null;
+function activateUpdate(){
+  if(!activationRequest)activationRequest=activateWaitingWorker().finally(()=>{activationRequest=null;});
+  return activationRequest;
 }
-async function activateUpdate(){
+async function activateWaitingWorker(){
   let waiting=registration?.waiting;
   if(!waiting){
     const status=await waitForInstalledWorker(registration,4000);
     if(status==='waiting')waiting=registration.waiting;
   }
   if(!waiting)return false;
-  try{await saveNow();}catch{toast('Proiectul nu a putut fi salvat. Verifică spațiul liber și încearcă din nou.',true);return false;}
+  // The activation request is only sent after the same transition check that
+  // guards a reload: a rejected write means the worker is not asked to activate.
+  if(!canLeaveCase())return false;
+  try{await flushSaves(draft?.id);}
+  catch(error){toast(`Proiectul nu a putut fi salvat. ${error.message}`,true);return false;}
   const activated=new Promise(resolve=>{
-    const timer=setTimeout(()=>resolve(false),5000);
-    navigator.serviceWorker.addEventListener('controllerchange',()=>{clearTimeout(timer);resolve(true);},{once:true});
+    const changed=()=>{clearTimeout(timer);resolve(true);};
+    const timer=setTimeout(()=>{navigator.serviceWorker.removeEventListener('controllerchange',changed);resolve(false);},5000);
+    navigator.serviceWorker.addEventListener('controllerchange',changed,{once:true});
   });
   waiting.postMessage({type:'ACTIVATE_UPDATE'});
-  if(await activated){reloadForUpdate();return true;}
-  if(navigator.onLine){
-    toast('Actualizarea nu s-a activat; workerul este resetat și pagina se reîncarcă.',true);
-    await forceRefresh();
-  }else toast('Actualizarea nu s-a activat. Reconectează-te la internet și încearcă din nou.',true);
+  if(await activated){
+    return await updateTransition('activate')==='reloaded';
+  }
+  toast('Actualizarea nu s-a activat. Verifică din nou actualizările.',true);
   return false;
 }
 async function checkAppUpdate(){
   if(!registration)return 'unavailable';
+  if(!navigator.serviceWorker.controller)return 'uncontrolled';
   const [latest,current]=await Promise.all([latestRelease(),activeBuildId()]);
+  const stable=new URL('./sw.js',document.baseURI).href;
+  if(registration.active?.scriptURL!==stable)registration=await navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'});
   if(registration.waiting)return 'waiting';
-  await registration.update();
+  try{await registration.update();}catch{if(!latest)return 'offline';throw new Error('Actualizarea aplicației a eșuat.');}
   if(registration.waiting || registration.installing){
     if(await waitForInstalledWorker(registration,15000)==='waiting')return 'waiting';
   }
-  if(latest?.buildId && current && latest.buildId!==current){
-    const worker=await registerBuild(latest.buildId);
-    if(worker && await waitForInstalledWorker(worker,10000)==='waiting')return 'waiting';
+  if(!latest?.buildId)return 'offline';
+  if(current.state!=='known')return 'unknown';
+  if(latest.buildId!==current.buildId){
     return 'reload';
   }
   return 'current';
@@ -137,9 +190,22 @@ async function storedOfficialPack(){
   return await req(db.transaction('meta').objectStore('meta').get(officialPackKey)) ?? null;
 }
 
+function courseSummary(record){
+  if(!record)return null;
+  const {id,revision,title}=record.pack;
+  return {pack:{id,revision,title},hostedSha256:record.hostedSha256};
+}
+async function officialSummary(){
+  const meta=db.transaction('meta','readwrite').objectStore('meta');
+  const summary=await req(meta.get('officialSummary'));
+  if(summary!==undefined)return summary;
+  const legacy=courseSummary(await req(meta.get(officialPackKey)));
+  meta.put(legacy,'officialSummary');
+  return legacy;
+}
 async function checkCoursePack(){
   const base=defaultPackBaseUrl(location.href);
-  const [manifest,installed]=await Promise.all([fetchDefaultPackManifest(base),storedOfficialPack()]);
+  const [manifest,installed]=await Promise.all([fetchDefaultPackManifest(base),officialSummary()]);
   officialPack=installed;
   if(!manifest)return 'Pachetul de curs nu este disponibil pentru descărcare.';
   if(!defaultPackAction(manifest,officialPack))return 'Pachetul de curs este la zi.';
@@ -151,14 +217,15 @@ async function checkCoursePack(){
   const {files}=await archiveJob('read',{file});
   const prepared=await validateFiles(files);
   validateDefaultPackContents(prepared.pack,manifest);
+  validatePack(packWithoutAnswerBanks(prepared.pack));
 
   const tx=db.transaction('meta','readwrite'),done=txDone(tx),meta=tx.objectStore('meta');
-  const current=await req(meta.get(officialPackKey));
+  const current=await req(meta.get('officialSummary'));
   const action=defaultPackAction(manifest,current);
   const next=action?{pack:prepared.pack,files:prepared.blobs,hostedSha256:manifest.sha256}:current;
-  if(action)meta.put(next,officialPackKey);
+  if(action){meta.put(next,officialPackKey);meta.put(courseSummary(next),'officialSummary');}
   await done;
-  officialPack=next;
+  officialPack=courseSummary(next);
   if(!action)return 'Pachetul de curs este la zi.';
   return action==='update'?`Pachetul de curs a fost actualizat la versiunea ${manifest.revision}.`:
     `Pachetul de curs, versiunea ${manifest.revision}, a fost descărcat.`;
@@ -190,30 +257,89 @@ async function checkForUpdates(){
       return;
     }
     const appMessage={current:'Aplicația este la zi.',unavailable:'Actualizarea aplicației nu este disponibilă în acest browser.',
-      failed:'Actualizările aplicației nu au putut fi verificate.'}[appStatus];
+      unknown:'Versiunea instalată nu a putut fi identificată. Reîncarcă pagina și încearcă din nou.',
+      uncontrolled:'Aplicația nu rulează încă din memoria offline. Reîncarcă pagina o dată.',
+      offline:'Reconectează-te la internet și încearcă din nou.',
+      failed:'Actualizările aplicației nu au putut fi verificate.'}[appStatus] || 'Actualizările aplicației nu au putut fi verificate.';
     toast(`${appMessage} ${courseMessage}`,appStatus!=='current'||course.status==='rejected');
   }finally{updateChecking=false;refreshUpdateControls();}
 }
-function changed(){saveGeneration++;status('Se salvează…');clearTimeout(saveTimer);saveTimer=setTimeout(()=>saveNow().catch(error=>{status('Nesalvat');toast(error.message,true);}),450);}
+// Per-draft write generations. `committed` is the newest generation known to be
+// on disk; `dirty` is the newest edit that still needs writing. Both belong to
+// one draft: a switch cannot make another draft's edit look saved.
+const saveState=new Map();
+function stateFor(id){
+  if(!saveState.has(id))saveState.set(id,{dirty:0,committed:0,inFlight:null,timer:null,deleted:false});
+  return saveState.get(id);
+}
+function changed(){
+  if(!draft)return;
+  // The timer captures the draft identity, never the live `draft` binding, so a
+  // later draft switch cannot redirect a pending write.
+  const id=draft.id;
+  const state=stateFor(id);
+  state.dirty++;
+  status('Se salvează…');
+  clearTimeout(state.timer);
+  state.timer=setTimeout(()=>{saveNow(id).catch(error=>{status('Nesalvat');toast(error.message,true);});},450);
+}
 function remember(){
+  resetEditGroup();
   if(!draft)return;
   undoSnapshot={pack:structuredClone(draft.pack),files:new Map(draft.files)};
   const undo=document.getElementById('studio-undo');if(undo)undo.disabled=false;
 }
 function changeCase(fn){remember();fn(currentCase());changed();}
-async function saveNow(){
-  if(!draft)return;clearTimeout(saveTimer);const generation=saveGeneration,{id,source,pack,files}=draft;
-  const tx=db.transaction(['drafts','meta'],'readwrite'),done=txDone(tx);
-  const record={id,source,pack,files:[...files].map(([path,blob])=>({path,blob})),updatedAt:Date.now()};
-  const entry=draftSummary(record);
-  tx.objectStore('drafts').put(record);
-  tx.objectStore('meta').put(id,'activeId');await done;
-  drafts=drafts.filter(row=>row.id!==entry.id);drafts.push(entry);if(generation===saveGeneration)status('Salvat local');
+
+// One write per draft at a time. A write captures the identity, generation and
+// payload together, from the project registered under that id; edits arriving
+// during a write raise that draft's generation and are coalesced into one
+// follow-up write. A deleted draft is never written back.
+async function saveNow(id=draft?.id){
+  if(!id)return;
+  const state=stateFor(id),project=projects.get(id);
+  clearTimeout(state.timer);
+  if(!project || state.deleted)return;
+  if(state.inFlight){
+    await state.inFlight;
+    // The write that just finished may already cover this generation.
+    if(state.committed>=state.dirty)return;
+    return saveNow(id);
+  }
+  if(state.committed>=state.dirty)return;
+  const generation=state.dirty;
+  const card=state.inFlight=(async()=>{
+    // Snapshot by identity: a later switch cannot change what this write sends.
+    const files=new Map(project.files);
+    const record={...project,updatedAt:Date.now()};
+    const entry=draftSummary(record);
+    project.storageToken=await writeDraft(db,record,files,project.savedFiles ?? new Map());
+    project.savedFiles=files;project.legacy=false;
+    // A delete that landed while this write was open wins over it.
+    if(state.deleted)return;
+    state.committed=Math.max(state.committed,generation);
+    drafts=drafts.filter(row=>row.id!==entry.id);drafts.push(entry);
+    if(draft?.id===id)status(state.committed>=state.dirty?'Salvat local':'Se salvează…');
+  })();
+  let failed=null;
+  try{await card;}catch(error){failed=error;}
+  finally{state.inFlight=null;}
+  if(failed)throw failed;
+  // Coalesced edits from during the write get exactly one follow-up write, and
+  // its failure reaches the caller so a transition can refuse to reload.
+  if(!state.deleted && state.committed<state.dirty)await saveNow(id);
 }
 
-function draftSummary({id,source,pack}){
-  return {id,source,title:pack.title,revision:pack.revision};
+// Drains one draft through its own newest dirty generation. A clean draft
+// returns immediately; failures reach the caller so a transition can refuse to
+// proceed and keep the edits available for retry.
+async function flushSaves(id=draft?.id){
+  if(!id)return;
+  const state=stateFor(id);
+  if(state.deleted)return;
+  while(state.inFlight || state.committed<state.dirty)await saveNow(id);
 }
+
 let pendingFocus=null;
 const focusField=id=>{pendingFocus=id;};
 function applyPendingFocus(){
@@ -226,51 +352,92 @@ function applyPendingFocus(){
 function syncChapterLabel(id,label){
   for(const node of document.querySelectorAll(`[data-chapter-label="${id}"]`))node.textContent=label||'Capitol fără nume';
 }
-function field(label,value,onChange,{textarea=false,type='text',help='',controlId=null}={}){
-  const input=el(textarea?'textarea':'input',{...(textarea?{}:{type}),value,'data-field-id':controlId,oninput:event=>onChange(event.target.value)});
+// One Undo boundary per user action. A focus/edit group takes its pre-edit
+// snapshot on the first actual input and resets it when focus leaves, so a
+// whole text edit undoes in one click and a pure focus keeps the previous Undo.
+let editGroup=null;
+function takeEditSnapshot(key){
+  if(editGroup===key)return null;
+  editGroup=key;
+  return {pack:structuredClone(draft.pack),files:new Map(draft.files)};
+}
+function snapshotFor(key){
+  const snapshot=takeEditSnapshot(key);
+  if(!snapshot)return;
+  undoSnapshot=snapshot;
+  const undo=document.getElementById('studio-undo');if(undo)undo.disabled=false;
+}
+function resetEditGroup(){editGroup=null;}
+
+// An undoable text field: `apply(value)` runs after the snapshot is taken.
+function editableField(label,value,apply,{textarea=false,help='',controlId=null}={}){
+  const input=el(textarea?'textarea':'input',{...(textarea?{}:{type:'text'}),value,'data-field-id':controlId,
+    oninput:event=>{if(!draft)return;snapshotFor(controlId || `field:${label}`);apply(event.target.value);changed();},
+    onblur:resetEditGroup});
   return el('label',{class:'studio-field'},el('span',{},label),input,help?el('small',{class:'field-help'},help):null);
 }
 function selectField(label,rows,value,onChange){return el('label',{class:'studio-field'},el('span',{},label),el('select',{value,onchange:event=>onChange(event.target.value)},...rows.map(row=>el('option',{value:row.id,selected:row.id===value},row.label))));}
 
 async function newPack(){
-  if(draft)await saveNow();
+  if(draft)await flushSaves(draft.id);
   const id=uid('local'),chapters=[{id:'respiratory',label:'Respirator'},{id:'digestive',label:'Digestiv'},{id:'renal',label:'Renal'},{id:'bone',label:'Osos'}];
   const pack={format:'radiology-study-pack',version:1,id,revision:'1.0.0',title:'Pachet nou',description:'',language:'ro',source:{document:'',note:''},
     curriculum:{id:uid('curriculum'),title:'Radiologie',edition:'',chapters,scopes:[{id:'all',label:'Toată materia',chapterIds:chapters.map(c=>c.id)}]},diagnoses:[],cases:[]};
   openWorkspace({id,pack,files:new Map()});
-  await saveNow();render();
+  // A new draft has a record from the start, even if the user never types.
+  changed();await saveNow(id);render();
 }
 async function openDraft(id){
-  if(draft)await saveNow();
-  const record=await req(db.transaction('drafts').objectStore('drafts').get(id));
+  if(draft)await flushSaves(draft.id);
+  const record=await loadDraft(db,id);
   requireThat(record,'Pachetul nu mai este disponibil.');
-  openWorkspace(projectFromRecord(record));
-  await saveNow();render();
+  await req(db.transaction('meta','readwrite').objectStore('meta').put(id,'activeId'));
+  openWorkspace(projectFromRecord(record),{persistedId:id});
+  if(record.migrationError)toast('Imaginile rămân în schița originală. Migrarea va fi reîncercată.',true);
+  render();
 }
+// A draft written by an older release may validate but not convert. Opening it
+// must not block the other drafts, and its record must stay recoverable, so the
+// failure is carried on the project instead of thrown here.
 function projectFromRecord(record){
-  return {id:record.id,source:record.source,pack:packWithoutAnswerBanks(record.pack),
-    files:new Map(record.files.map(({path,blob})=>[path,blob]))};
+  const files=new Map(record.files.map(({path,blob})=>[path,blob]));
+  try{
+    return {id:record.id,source:record.source,storageToken:record.storageToken,legacy:Boolean(record.migrationError),savedFiles:record.storageToken?new Map(files):new Map(),pack:packWithoutAnswerBanks(record.pack),files,conversionError:null};
+  }catch(error){
+    return {id:record.id,source:record.source,storageToken:record.storageToken,legacy:Boolean(record.migrationError),savedFiles:record.storageToken?new Map(files):new Map(),pack:record.pack,files,conversionError:error.message};
+  }
 }
 
 async function copyCoursePack(){
   requireThat(officialPack,'Descarcă mai întâi pachetul de curs oficial.');
-  if(draft)await saveNow();
-  const {pack,files}=officialPack;
-  openWorkspace(projectFromRecord({id:`~course-copy:${crypto.randomUUID()}`,source:'course-copy',pack:structuredClone(pack),files}));
-  await saveNow();render();
+  if(draft)await flushSaves(draft.id);
+  const {pack,files}=await storedOfficialPack();
+  const next=projectFromRecord({id:`~course-copy:${crypto.randomUUID()}`,source:'course-copy',pack:structuredClone(pack),files});
+  openWorkspace(next);
+  changed();await saveNow(next.id);render();
   toast('Copia editabilă a pachetului de curs a fost creată.');
 }
-function openWorkspace(next){
-  draft=next;caseId=null;tab='case';showStudioMenu=false;pendingChapterId=null;
-  undoSnapshot=null;caseViews.clear();scrollMemory.clear();
+// A persisted draft opens clean: nothing has changed since its record was written.
+// `dirty` stays at zero and `committed` is set to the same value, so a menu trip
+// does not schedule a write for a draft the user never touched.
+function openWorkspace(next,{persistedId=null}={}){
+  if(draft && draft.id!==next.id)projects.delete(draft.id);
+  draft=next;selectedDraftId=next.id;caseId=null;tab='case';showStudioMenu=false;pendingChapterId=null;
+  undoSnapshot=null;resetEditGroup();caseViews.clear();scrollMemory.clear();
   editorPreferences.collapsedDiagnosisChapters=new Set();
+  projects.set(next.id,next);
+  const state=stateFor(next.id);
+  state.deleted=false;
+  if(persistedId && !state.inFlight){
+    state.dirty=0;state.committed=0;state.deleted=false;
+  }
   loadCaseNaming();
 }
 
 function undoEdit(){
   if(!undoSnapshot||!canLeaveCase())return;
-  const previous=undoSnapshot;undoSnapshot=null;
-  draft={...draft,...previous};
+  const previous=undoSnapshot;undoSnapshot=null;resetEditGroup();
+  Object.assign(draft,previous);
   if(caseId&&!currentCase())caseId=null;
   changed();render();
 }
@@ -325,15 +492,32 @@ function render(){
   captureScroll(root);
   workbench?.destroy();workbench=null;
   if(showStudioMenu||!draft){
-    root.replaceChildren(studioLanding({drafts,activeId:draft?.id,onNew:act(newPack),
+    root.replaceChildren(studioLanding({drafts,activeId:selectedDraftId,onNew:act(newPack),
       officialPack:officialPack?.pack,onDownloadCourse:act(downloadCoursePack),onCopyCourse:act(copyCoursePack),courseChecking,
       onOpenZip:()=>document.getElementById('open-pack').click(),onOpenDraft:act(openDraft),onDeleteDraft:act(deleteDraft),
       onExport:act(exportDraft),onUpdate:act(checkForUpdates),updateChecking,updateLabel:updateCheckLabel()}));
     return;
   }
+  if(draft.conversionError){
+    // The draft's own record stays on disk untouched. Exporting it preserves the
+    // original pack and image bytes, so it remains recoverable from here.
+    root.replaceChildren(el('div',{class:'studio-empty studio-empty-select'},
+      el('aside',{class:'setup-aside'},el('div',{class:'round-icon'},icon('info',25)),
+        el('h2',{},`„${draft.pack.title}” nu poate fi editat în această versiune.`),
+        el('p',{},'Schița este păstrată pe dispozitiv. Notițele ei vechi depășesc spațiul unei secțiuni, deci Studio nu o poate converti fără să piardă text. Export-o ca să o recuperezi în altă versiune.'),
+        el('p',{class:'field-help'},draft.conversionError),
+        el('div',{class:'button-row'},
+          button([icon('back',16),'Meniu'],act(async()=>{showStudioMenu=true;render();}),'button secondary'),
+          button([icon('download',16),'Exportă originalul'],act(exportDraft),'button')))));
+    return;
+  }
   const workspaceHeader=studioWorkspaceHeader({title:draft.pack.title,source:draft.source,status:saveMessage,onMenu:act(async()=>{
     if(!canLeaveCase())return;
-    await saveNow();showStudioMenu=true;render();
+    // The second Meniu click must always reach the landing screen. An already
+    // saved draft has nothing to drain, and a failed write keeps the editor open
+    // with an error instead of trapping the user on this screen.
+    await flushSaves(draft?.id);
+    showStudioMenu=true;render();
   })});
   const sidebarToggle=button(icon('menu',18),()=>{
     sidebarCollapsed=!sidebarCollapsed;
@@ -391,7 +575,7 @@ function groupedCaseList(){
     const head=button([icon(open?'chevron-down':'chevron-up',14),el('span',{class:'studio-case-group-label','data-chapter-label':group.id||null},group.label),
       el('span',{class:'studio-case-count'},String(group.cases.length))],
     ()=>{expanded[group.id]=!open;renderCaseList();},'studio-case-group-head',
-    {'aria-expanded':String(open),'aria-controls':bodyId,title:`${group.label} · ${group.cases.length} cazuri`});
+    {'aria-expanded':String(open),'aria-controls':bodyId,title:`${group.label} · ${caseCount(group.cases.length)}`});
     head.style.setProperty('--chapter-accent',accents[index%accents.length]);
     list.append(el('section',{class:'studio-case-group'},head,open?el('div',{class:'studio-case-group-body',id:bodyId,'data-scroll-key':`chapter:${group.id || 'orphaned'}`},...group.cases.map(caseButton)):null));
   });
@@ -551,14 +735,22 @@ async function deleteChapter(chapter){
   if(chapters.length<=1){toast('Păstrează cel puțin un capitol: fiecare caz are nevoie de unul.',true);return;}
   const ids=draft.pack.cases.filter(item=>item.chapterId===chapter.id).map(item=>item.id);
   if(ids.length && !await confirmDestructive({key:skipDeleteKeys.chapter,title:'Șterge capitolul',label:'Șterge capitolul',
-    message:`Capitolul „${chapter.label || 'fără nume'}” are ${ids.length} ${ids.length===1?'caz':'cazuri'}. Ștergerea capitolului șterge și ${ids.length===1?'acest caz':'aceste cazuri'}, împreună cu reperele și notițele lor.`}))return;
+    message:`Capitolul „${chapter.label || 'fără nume'}” are ${caseCount(ids.length)}. Ștergerea capitolului șterge și ${ids.length===1?'acest caz':'aceste cazuri'}, împreună cu reperele și notițele lor.`}))return;
   remember();
   removeCases(ids);
   draft.pack.curriculum.chapters=chapters.filter(row=>row.id!==chapter.id);
   for(const scope of draft.pack.curriculum.scopes||[])scope.chapterIds=scope.chapterIds.filter(id=>id!==chapter.id);
   draft.pack.curriculum.scopes=(draft.pack.curriculum.scopes||[]).filter(scope=>scope.chapterIds.length);
   if(!draft.pack.curriculum.scopes.length)draft.pack.curriculum.scopes=[{id:uid('scope'),label:'Toată materia',chapterIds:draft.pack.curriculum.chapters.map(row=>row.id)}];
-  for(const diagnosis of draft.pack.diagnoses)diagnosis.chapterIds=diagnosis.chapterIds.filter(id=>id!==chapter.id);
+  // A diagnosis still used by a surviving case is kept, not orphaned: drop the
+  // deleted chapter and re-home it to the surviving chapters of its cases.
+  const surviving=new Map(draft.pack.cases.map(item=>[item.id,item.chapterId]));
+  for(const diagnosis of draft.pack.diagnoses){
+    diagnosis.chapterIds=diagnosis.chapterIds.filter(id=>id!==chapter.id);
+    const referring=[...new Set(draft.pack.cases.filter(item=>item.diagnosisIds.includes(diagnosis.id))
+      .map(item=>surviving.get(item.id)))];
+    if(referring.length)diagnosis.chapterIds=[...new Set([...diagnosis.chapterIds,...referring])];
+  }
   draft.pack.diagnoses=draft.pack.diagnoses.filter(diagnosis=>diagnosis.chapterIds.length);
   if(caseId&&!currentCase())caseId=null;
   changed();await saveNow();render();
@@ -581,7 +773,7 @@ async function deleteDiagnosis(diagnosis){
   if(!draft)return;
   const used=draft.pack.cases.filter(item=>item.diagnosisIds.includes(diagnosis.id)).length;
   if(used && !await confirmDestructive({key:skipDeleteKeys.diagnosis,title:'Șterge diagnosticul',label:'Șterge diagnosticul',
-    message:`Diagnosticul „${diagnosis.label}” este folosit de ${used} ${used===1?'caz':'cazuri'}. Se elimină și din ${used===1?'acel caz':'acele cazuri'}.`}))return;
+    message:`Diagnosticul „${diagnosis.label}” este folosit de ${caseCount(used)}. Se elimină și din ${used===1?'acel caz':'acele cazuri'}.`}))return;
   remember();
   draft.pack.diagnoses=draft.pack.diagnoses.filter(row=>row.id!==diagnosis.id);
   for(const item of draft.pack.cases)item.diagnosisIds=item.diagnosisIds.filter(id=>id!==diagnosis.id);
@@ -592,8 +784,11 @@ async function deleteDiagnosis(diagnosis){
 async function deleteImage(imageId){
   const item=currentCase();
   if(!item||!imageId)return;
+  // A mark waiting to be bound has no note yet; deleting its image first would
+  // silently discard it. Require the mark to be bound or discarded.
+  if(!canLeaveCase())return;
   const image=item.images.find(row=>row.id===imageId);
-  if(!image)return;
+  if(!image){toast('Imaginea nu mai există în acest caz.',true);return;}
   if(item.images.length<=1){toast('Cazul are nevoie de cel puțin o imagine.',true);return;}
   if(!await confirmDestructive({key:skipDeleteKeys.image,title:'Șterge imaginea',label:'Șterge imaginea',
     message:'Ștergi imaginea selectată? Reperele desenate pe ea se șterg.'}))return;
@@ -615,26 +810,41 @@ async function deleteDraft(entry){
   if(!await confirmDestructive({key:skipDeleteKeys.draft,title:'Șterge pachetul',label:'Șterge pachetul',
     message:`Ștergi pachetul „${entry.title || 'fără titlu'}”? Se elimină schița locală, cu cazurile, imaginile și notițele ei. Exportă-l mai întâi dacă vrei să îl păstrezi.`}))return;
   const isActive=draft?.id===entry.id;
-  if(isActive){clearTimeout(saveTimer);draft=null;caseId=null;showStudioMenu=true;scrollMemory.clear();}
-  const tx=db.transaction('drafts','readwrite');tx.objectStore('drafts').delete(entry.id);await txDone(tx);
+  const state=stateFor(entry.id);
+  // Drain whatever is already queued for this draft first, so the delete is the
+  // last operation on the record. Then mark it dead: a timer or a completion
+  // callback that fires later must not recreate it.
+  clearTimeout(state.timer);
+  try{await flushSaves(entry.id);}catch{/* A failed pending write is still deleted. */}
+  await eraseDraft(db,entry.id);
+  state.deleted=true;state.committed=state.dirty;
+  if(selectedDraftId===entry.id)selectedDraftId=null;
+  projects.delete(entry.id);
+  if(isActive){
+    draft=null;caseId=null;showStudioMenu=true;scrollMemory.clear();undoSnapshot=null;
+  }
   drafts=drafts.filter(row=>row.id!==entry.id);
-  if(isActive){const meta=db.transaction('meta','readwrite');meta.objectStore('meta').delete('activeId');await txDone(meta);}
   document.getElementById('modal').close();
   render();toast('Pachetul a fost șters.');
 }
 
-function showCasePreview(item,initialImageId,initialComparisonId){
-  const files=draft.files;
-  const notes=caseInterpretation(item,itemId=>viewer.selectItem(itemId),
-    {pack:draft.pack,onOpenCase:target=>showCasePreview(target)});
-  const viewer=imageViewer(null,item,{initialImageId,initialComparisonId,loadAsset:path=>files.get(path),comparisons:caseComparisonLayers(draft.pack,item),
-    onSelect:itemId=>notes.select(itemId,true),
-  });
-  const dialog=modal(`Previzualizare Study · ${item.title}`,el('div',{class:'reader-grid studio-study-preview'},viewer.node,notes.node),[
-    button('Înapoi la editare',()=>dialog.close(),'button secondary'),
-  ]);
-  dialog.classList.add('studio-preview-dialog');
-  dialog.addEventListener('close',()=>{viewer.destroy();dialog.classList.remove('studio-preview-dialog');},{once:true});
+// The shared dialog is reused, so the outgoing viewer is destroyed before the
+// new content replaces it: its own `close` never fires when it is replaced.
+function showCasePreview(selected,initialImageId,initialComparisonId){
+  const pack=structuredClone(draft.pack),files=draft.files;
+  sanitiseForExport(pack);
+  function show(item,imageId,comparisonId){
+    const notes=caseInterpretation(item,id=>viewer.selectItem(id),{pack,onOpenCase:target=>show(target)});
+    const viewer=imageViewer(null,item,{initialImageId:imageId,initialComparisonId:comparisonId,loadAsset:path=>files.get(path),
+      comparisons:caseComparisonLayers(pack,item),onSelect:id=>notes.select(id,true)});
+    try{
+      const dialog=modal(`Previzualizare Study · ${item.title}`,
+        el('div',{class:'reader-grid studio-study-preview'},viewer.node,el('section',{class:'reader-notes'},notes.node)),
+        [button('Înapoi la editare',()=>dialog.close(),'button secondary')],
+        {className:'studio-preview-dialog',onDispose:()=>viewer.destroy()});
+    }catch(error){viewer.destroy();throw error;}
+  }
+  show(pack.cases.find(row=>row.id===selected.id),initialImageId,initialComparisonId);
 }
 
 function diagnosisGroups(pack,query=''){
@@ -713,15 +923,17 @@ function renderCaseNotes(item,{observationControls,removeObservation,refreshObse
   const state=caseView();
   notes.append(el('details',{class:'studio-form-section studio-notes-details',open:state.caseDetailsOpen,
     ontoggle:event=>{state.caseDetailsOpen=event.target.open;}},el('summary',{},'Detalii caz'),
-    field('Numele cazului',item.title,value=>changeCase(c=>c.title=value)),
+    editableField('Numele cazului',item.title,value=>{item.title=value;},{controlId:`case-title:${item.id}`}),
     selectField('Capitol',draft.pack.curriculum.chapters,item.chapterId,value=>changeCase(c=>c.chapterId=value)),
     positiveDiagnosisField(item),el('p',{class:'studio-note'},'Adaugă sau redenumește diagnosticele din fila „Diagnostice”. Scrie explicațiile în notițele cazului. În Study, fiecare notiță poate fi autoevaluată separat.')));
   for(const [sectionId,labelText] of Object.entries(SECTION_LABELS)){
     let section=item.sections.find(s=>s.id===sectionId);if(!section){section={id:sectionId,label:labelText,items:[],status:'missing'};item.sections.push(section);}
     const group=el('section',{class:'studio-form-section'},el('h2',{},labelText));
     for(const entry of section.items){
+      // One snapshot for the whole edit of this note, not one per keystroke.
       const input=el('textarea',{value:entry.text,'aria-label':labelText,
-        oninput:event=>changeCase(()=>{entry.text=event.target.value;})});
+        oninput:event=>{snapshotFor(`note:${entry.id}`);entry.text=event.target.value;changed();},
+        onblur:resetEditGroup});
       const toolsRow=el('div',{class:'studio-item-tools'});
       if(sectionId==='differentials'){
         const target=el('select',{class:'select','aria-label':'Cazul diagnosticului diferențial',onchange:event=>{changeCase(()=>{if(event.target.value){entry.targetCaseId=event.target.value;affectsV2();}else delete entry.targetCaseId;});}},el('option',{value:''},'Fără legătură către un caz'),...draft.pack.cases.filter(row=>row.id!==item.id).map(row=>el('option',{value:row.id,selected:entry.targetCaseId===row.id},caseLabel(draft.pack,row))));
@@ -931,8 +1143,8 @@ function renderCatalogue(work){
     const content=el('div',{class:'diagnosis-chapter-content'}),rows=new Map();
     rowsByChapter.set(group.id,{content,rows});
     for(const diagnosis of group.items){
-      const nameField=field('Denumire completă',diagnosis.label,value=>{
-        remember();diagnosis.label=value;changed();
+      const nameField=editableField('Denumire completă',diagnosis.label,value=>{
+        diagnosis.label=value;
         for(const other of inputsByDiagnosis.get(diagnosis.id))if(other!==input)other.value=value;
       },{controlId:diagnosis.id});
       const input=nameField.querySelector('input');
@@ -949,7 +1161,7 @@ function renderCatalogue(work){
             if(!checkbox.checked && chapterIds.length<=1){
               checkbox.checked=true;toast('Diagnosticul are nevoie de cel puțin un capitol.',true);return;
             }
-            remember();
+            remember();resetEditGroup();
             diagnosis.chapterIds=checkbox.checked?[...chapterIds,chapter.id]:chapterIds.filter(id=>id!==chapter.id);
             changed();render();
           }});
@@ -969,27 +1181,27 @@ function renderCatalogue(work){
 function renderCurriculum(work){
   work.append(el('div',{class:'studio-title'},el('h1',{},'Pachet & programă')));
   const form=el('div',{class:'studio-main-form'},el('section',{class:'studio-form-section'},
-    field('Numele pachetului',draft.pack.title,value=>{draft.pack.title=value;changed();}),
-    field('Versiunea pachetului',draft.pack.revision,value=>{draft.pack.revision=value;changed();},{help:'La publicarea unei corecturi, schimbă versiunea. Identificatorii cazurilor rămân stabili.'}),
-    field('Descriere',draft.pack.description,value=>{draft.pack.description=value;changed();},{textarea:true}),
-    field('Materia / programa',draft.pack.curriculum.title,value=>{draft.pack.curriculum.title=value;changed();}),
-    field('Ediție / an universitar',draft.pack.curriculum.edition,value=>{draft.pack.curriculum.edition=value;changed();}),
-    field('Sursa și dreptul de distribuire',draft.pack.source.note,value=>{draft.pack.source.note=value;changed();},{textarea:true,help:'Pachetul și aplicația au distribuții separate. Include doar imagini și texte pe care le poți distribui.'}),
+    editableField('Numele pachetului',draft.pack.title || '',value=>{draft.pack.title=value;}),
+    editableField('Versiunea pachetului',draft.pack.revision || '',value=>{draft.pack.revision=value;},{help:'La publicarea unei corecturi, schimbă versiunea. Identificatorii cazurilor rămân stabili.'}),
+    editableField('Descriere',draft.pack.description || '',value=>{draft.pack.description=value;},{textarea:true}),
+    editableField('Materia / programa',draft.pack.curriculum.title || '',value=>{draft.pack.curriculum.title=value;}),
+    editableField('Ediție / an universitar',draft.pack.curriculum.edition || '',value=>{draft.pack.curriculum.edition=value;}),
+    editableField('Sursa și dreptul de distribuire',draft.pack.source?.note || '',value=>{(draft.pack.source ??= {document:'',note:''}).note=value;},{textarea:true,help:'Pachetul și aplicația au distribuții separate. Include doar imagini și texte pe care le poți distribui.'}),
     el('p',{class:'studio-note'},`Identificator stabil: ${draft.pack.id}`)));
   const chapters=el('section',{class:'studio-form-section'},el('h2',{},'Capitole'));
   for(const chapter of draft.pack.curriculum.chapters)chapters.append(el('div',{class:'studio-entity-row'},
-    field('Titlul capitolului',chapter.label,value=>{chapter.label=value;changed();syncChapterLabel(chapter.id,value);},{controlId:chapter.id}),
+    editableField('Titlul capitolului',chapter.label,value=>{chapter.label=value;syncChapterLabel(chapter.id,value);},{controlId:chapter.id}),
     button(icon('trash',16),()=>deleteChapter(chapter),'icon-button studio-danger-icon',{'aria-label':`Șterge capitolul ${chapter.label || ''}`,title:'Șterge capitolul'})));
-  chapters.append(button('Adaugă capitol',()=>{remember();const chapter={id:uid('chapter'),label:''};draft.pack.curriculum.chapters.push(chapter);draft.pack.curriculum.scopes[0]?.chapterIds.push(chapter.id);focusField(chapter.id);changed();render();},'button secondary'));form.append(chapters);
+  chapters.append(button('Adaugă capitol',()=>{remember();resetEditGroup();const chapter={id:uid('chapter'),label:''};draft.pack.curriculum.chapters.push(chapter);draft.pack.curriculum.scopes[0]?.chapterIds.push(chapter.id);focusField(chapter.id);changed();render();},'button secondary'));form.append(chapters);
   form.append(el('h2',{},'Domenii de examen'),el('p',{class:'studio-note'},'Definește explicit capitolele unui colocviu sau ale examenului final. Aplicația nu presupune unde sunt limitele programei.'));
-  for(const scope of draft.pack.curriculum.scopes){
+  for(const scope of draft.pack.curriculum.scopes || []){
     form.append(el('section',{class:'studio-scope'},
       el('div',{class:'studio-entity-row'},
-        field('Numele evaluării',scope.label,value=>{scope.label=value;changed();},{controlId:scope.id}),
+        editableField('Numele evaluării',scope.label,value=>{scope.label=value;},{controlId:scope.id}),
         button(icon('trash',16),()=>deleteScope(scope),'icon-button studio-danger-icon',{'aria-label':`Șterge domeniul ${scope.label || ''}`,title:'Șterge domeniul'})),
-      el('div',{class:'studio-checks'},...draft.pack.curriculum.chapters.map(c=>{const input=el('input',{type:'checkbox',checked:scope.chapterIds.includes(c.id),onchange:()=>{if(!input.checked&&scope.chapterIds.length<=1){input.checked=true;toast('Domeniul are nevoie de cel puțin un capitol.',true);return;}scope.chapterIds=input.checked?[...new Set([...scope.chapterIds,c.id])]:scope.chapterIds.filter(id=>id!==c.id);changed();}});return el('label',{},input,el('span',{'data-chapter-label':c.id},c.label||'Capitol fără nume'));}))))
+      el('div',{class:'studio-checks'},...draft.pack.curriculum.chapters.map(c=>{const input=el('input',{type:'checkbox',checked:scope.chapterIds.includes(c.id),onchange:()=>{if(!input.checked&&scope.chapterIds.length<=1){input.checked=true;toast('Domeniul are nevoie de cel puțin un capitol.',true);return;}remember();resetEditGroup();scope.chapterIds=input.checked?[...new Set([...scope.chapterIds,c.id])]:scope.chapterIds.filter(id=>id!==c.id);changed();}});return el('label',{},input,el('span',{'data-chapter-label':c.id},c.label||'Capitol fără nume'));}))))
   }
-  form.append(button('Adaugă domeniu de examen',()=>{remember();const scope={id:uid('scope'),label:'',chapterIds:draft.pack.curriculum.chapters.map(c=>c.id)};draft.pack.curriculum.scopes.push(scope);focusField(scope.id);changed();render();},'button secondary'));
+  form.append(button('Adaugă domeniu de examen',()=>{remember();resetEditGroup();const scope={id:uid('scope'),label:'',chapterIds:draft.pack.curriculum.chapters.map(c=>c.id)};draft.pack.curriculum.scopes.push(scope);focusField(scope.id);changed();render();},'button secondary'));
   work.append(form);
 }
 
@@ -1052,16 +1264,26 @@ function archiveJson(data){
 }
 
 async function openImportedDraft(prepared,{id=prepared.pack.id,source}={}){
+  const pack=packWithoutAnswerBanks(prepared.pack);
+  validatePack(pack);
+  if(draft)await flushSaves(draft.id);
+  const existing=await loadDraft(db,id);
+  const next=projectFromRecord({id,source,pack,files:prepared.blobs});
   const use=async()=>{
-    if(draft)await saveNow();
-    openWorkspace(projectFromRecord({id,source,pack:prepared.pack,files:prepared.blobs}));
-    await saveNow();render();toast('Pachet deschis în Studio.');
+    if(draft)await flushSaves(draft.id);
+    const record={...next,storageToken:existing?.storageToken,legacy:Boolean(existing?.migrationError),updatedAt:Date.now()};
+    const previousFiles=existing?.storageToken?new Map(existing.files.map(({path,blob})=>[path,blob])):new Map();
+    next.storageToken=await writeDraft(db,record,next.files,previousFiles);
+    next.savedFiles=new Map(next.files);
+    drafts=[...drafts.filter(row=>row.id!==id),draftSummary(record)];
+    openWorkspace(next,{persistedId:id});status('Salvat local');
+    render();toast('Pachet deschis în Studio.');
   };
-  if(!drafts.some(row=>row.id===id)){await use();return;}
+  if(!existing){await use();return;}
   const dialog=modal('Înlocuiești proiectul local?',el('p',{class:'modal-body'},
     'Există deja o schiță cu același identificator. Exportă schița curentă înainte, dacă vrei să păstrezi ambele versiuni.'),[
     button('Renunță',()=>dialog.close(),'button secondary'),
-    button('Înlocuiește',act(async()=>{dialog.close();await use();})),
+    button('Înlocuiește',act(async event=>{event.currentTarget.disabled=true;dialog.close();await use();})),
   ]);
 }
 
@@ -1084,7 +1306,7 @@ function backupPackTitle(entry){
 
 async function importDraft(file){
   requireThat(file.size<=LIMITS.archive,'Arhiva depășește limita de 32 MiB.');
-  if(draft)await saveNow();
+  if(draft)await flushSaves(draft.id);
   status('Se verifică arhiva.');
   try{
     const result=await archiveJob('read',{file}),files=new Map(result.files.map(({name,data})=>[name,data]));
@@ -1096,11 +1318,34 @@ async function importDraft(file){
     if(entries.length===1){await openBackupPack(entries[0]);return;}
     chooseBackupPack(entries.map(entry=>({entry,title:backupPackTitle(entry),
       official:entry.id===coursePackId(entry.packId)})),act(openBackupPack));
-  }finally{status('Salvat local');}
+  }catch(error){
+    // The status reports the failed import, never a success it did not reach.
+    status('Importul nu a reușit.');throw error;
+  }
 }
 
 async function exportDraft(){
-  requireThat(draft,'Nu există un pachet deschis.');await saveNow();
+  if(!draft && selectedDraftId){
+    const record=await loadDraft(db,selectedDraftId);
+    requireThat(record,'Schița nu mai este disponibilă.');
+    draft=projectFromRecord(record);
+    projects.set(record.id,draft);
+  }
+  requireThat(draft,'Nu există un pachet deschis.');
+  // Export the committed bytes: an unflushed edit would produce a stale archive.
+  await flushSaves(draft.id);
+  if(draft.conversionError){
+    // Recovery export: the original record and its images, byte for byte, with
+    // no conversion and no sanitising that could drop what the reader cannot show.
+    const files=[{name:'pack.json',data:JSON.stringify(draft.pack,null,2)}];
+    for(const [path,blob] of draft.files)files.push({name:path,data:blob});
+    status('Se exportă originalul…');
+    const result=await archiveJob('write',{files});
+    const url=URL.createObjectURL(result.blob),a=el('a',{href:url,download:`${draft.pack.id}-${draft.pack.revision}-original.study.zip`});
+    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+    status('Salvat local');toast('Originalul a fost exportat pentru recuperare.');
+    return;
+  }
   const packSnapshot=structuredClone(draft.pack),assets=draft.files;
   sanitiseForExport(packSnapshot);
   const {pack}=validatePack(packSnapshot);
@@ -1109,7 +1354,7 @@ async function exportDraft(){
   for(const path of used){requireThat(assets.has(path),`Imagine lipsă: ${path}`);files.push({name:path,data:assets.get(path)});}
   // Validate exactly the data which will be exported, including hashes and links.
   const check=await validateFiles(new Map(await Promise.all(files.map(async f=>[f.name,typeof f.data==='string'?new TextEncoder().encode(f.data):new Uint8Array(await f.data.arrayBuffer())]))));
-  modal('Pachet valid pentru Study',el('div',{class:'studio-validate'},`${check.pack.cases.length} cazuri · ${check.pack.diagnoses.length} diagnostice\n${check.pack.cases.reduce((n,c)=>n+c.annotations.length,0)} repere vizuale\n\nImaginile și referințele au fost verificate. Exportul nu include progresul niciunui student.`),[
+  modal('Pachet valid pentru Study',el('div',{class:'studio-validate'},`${caseCount(check.pack.cases.length)} · ${check.pack.diagnoses.length} diagnostice\n${check.pack.cases.reduce((n,c)=>n+c.annotations.length,0)} repere vizuale\n\nImaginile și referințele au fost verificate. Exportul nu include progresul niciunui student.`),[
     button('Înapoi',()=>document.getElementById('modal').close(),'button secondary'),button('Descarcă ZIP',act(async()=>{
       status('Se exportă…');const result=await archiveJob('write',{files});const url=URL.createObjectURL(result.blob),a=el('a',{href:url,download:`${pack.id}-${pack.revision}.study.zip`});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);document.getElementById('modal').close();status('Salvat local');toast('Exportul pachetului a fost pornit.');
     })),
@@ -1118,21 +1363,26 @@ async function exportDraft(){
 
 async function boot(){
   requireThat(globalThis.indexedDB,'Deschide Studio într-un browser obișnuit, cu stocare locală disponibilă.');
-  const request=indexedDB.open('radioeasy-studio-v1',1);request.onupgradeneeded=()=>{request.result.createObjectStore('drafts',{keyPath:'id'});request.result.createObjectStore('meta');};db=await req(request);db.onversionchange=()=>db.close();
+  db=await openStudioDatabase();
   // Drafts written under the former database name are discarded.
   await new Promise(resolve=>{const retired=indexedDB.deleteDatabase('radia-studio-v1');retired.onsuccess=retired.onerror=retired.onblocked=()=>resolve();});
   const [records,id,installed]=await Promise.all([
-    req(db.transaction('drafts').objectStore('drafts').getAll()),
+    listDraftSummaries(db),
     req(db.transaction('meta').objectStore('meta').get('activeId')),
-    storedOfficialPack(),
+    officialSummary(),
   ]);
-  drafts=records.map(draftSummary);officialPack=installed;
-  const saved=records.find(row=>row.id===id)||records.reduce((latest,row)=>!latest||row.updatedAt>latest.updatedAt?row:latest,null);
-  if(saved)draft=projectFromRecord(saved);
+  drafts=records;officialPack=installed;
+  selectedDraftId=records.find(row=>row.id===id)?.id ?? records.reduce((last,row)=>!last || row.updatedAt>last.updatedAt?row:last,null)?.id ?? null;
   render();
   if('serviceWorker' in navigator && isSecureContext){
-    const hadController=Boolean(navigator.serviceWorker.controller);
-    navigator.serviceWorker.addEventListener('controllerchange',()=>{if(hadController)reloadForUpdate();});
+    let hadController=Boolean(navigator.serviceWorker.controller);
+    // An unsolicited controller change goes through the same transition as an
+    // explicit update. It refuses to reload when the write is rejected, and it
+    // never sets the reload flag on a path that did not succeed.
+    navigator.serviceWorker.addEventListener('controllerchange',()=>{
+      if(!hadController){hadController=true;return;}
+      if(!activationRequest)updateTransition('controllerchange').catch(()=>{});
+    });
     navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'}).then(worker=>{
       registration=worker;
        worker.addEventListener('updatefound',()=>{const incoming=worker.installing;incoming?.addEventListener('statechange',()=>{if(incoming.state==='installed' && navigator.serviceWorker.controller)refreshUpdateControls();});});
@@ -1144,4 +1394,10 @@ document.getElementById('open-pack').addEventListener('change',act(async event=>
 document.getElementById('add-image').addEventListener('change',act(async event=>{const file=event.target.files[0];event.target.value='';if(file)await addImage(file);else pendingChapterId=null;}));
 document.getElementById('add-case-image').addEventListener('change',act(async event=>{const file=event.target.files[0],upload=pendingUpload;event.target.value='';pendingUpload=null;if(file&&upload)await addCaseImage(file,upload);}));
 document.getElementById('notice').classList.add('studio-toast');
+// Mobile browsers may skip `pagehide` entirely; the primary protection is the
+// prompt debounced save while the page is active. These are best effort and are
+// never a substitute for the flush on a transition the app controls.
+const saveOnHide=()=>{if(draft)saveNow(draft.id).catch(()=>{});};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)saveOnHide();});
+window.addEventListener('pagehide',saveOnHide);
 boot().catch(error=>{document.getElementById('studio').replaceChildren(el('main',{class:'studio-empty'},el('h1',{},'Studio nu poate deschide stocarea.'),el('p',{},error.message),button('Încearcă din nou',()=>location.reload())));});

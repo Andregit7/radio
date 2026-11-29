@@ -20,16 +20,18 @@ export function caseInterpretation(item, onSelect, { pack = null, onOpenCase = n
     }
   }
 
+  const viewId=crypto.randomUUID();
   for (const [index, [sectionId, label]] of Object.entries(SECTION_LABELS).entries()) {
     const section = item.sections.find(row => row.id === sectionId);
-    const body = el('div', { class: 'notes-body', id: `section-${sectionId}` });
+    const body = el('div', { class: 'notes-body', id: `section-${viewId}-${sectionId}` });
     const toggle = button([el('span', { class: 'notes-number' }, String(index + 1).padStart(2, '0')), label, icon('chevron', 15)], () => {
       body.hidden = !body.hidden;
       toggle.setAttribute('aria-expanded', String(!body.hidden));
     }, 'notes-heading', { 'aria-expanded': 'true', 'aria-controls': body.id });
     toggles.set(body, toggle);
-    if (!section?.items.length) body.append(el('p', { class: 'missing' }, 'Nu este precizat în notițele sursă.'));
-    for (const point of section?.items || []) {
+    const visible=(section?.items || []).filter(point=>point.text.trim() || linkedItems.has(point.id));
+    if (!visible.length) body.append(el('p', { class: 'missing' }, 'Nu este precizat în notițele sursă.'));
+    for (const point of visible) {
       const linked = linkedItems.has(point.id);
       const target = sectionId === 'differentials' && onOpenCase && point.targetCaseId
         ? pack?.cases.find(row => row.id === point.targetCaseId) || null
@@ -37,7 +39,7 @@ export function caseInterpretation(item, onSelect, { pack = null, onOpenCase = n
       const actionable = Boolean(target) || linked;
       const row = el('div', { class: `finding${actionable ? ' linked' : ''}`, tabindex: actionable ? '0' : null,
         role: actionable ? 'button' : null, 'aria-label': target ? `${point.text}. Deschide cazul ${target.title}` : null },
-      point.text, target ? el('span', { class: 'finding-target' }, caseLabel(pack, target)) : null);
+      point.text.trim() ? point.text : 'Reper fără descriere', target ? el('span', { class: 'finding-target' }, caseLabel(pack, target)) : null);
       if (target) {
         const activate = () => onOpenCase(target);
         row.addEventListener('click', activate);
