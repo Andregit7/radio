@@ -1,7 +1,7 @@
 {
   "app": "radioeasy-studio",
   "version": "1.0.0",
-  "buildId": "68d83ffc078c",
+  "buildId": "67ca76682b74",
   "files": [
     {
       "path": ".nojekyll",
@@ -20,8 +20,8 @@
     },
     {
       "path": "base.css",
-      "bytes": 77268,
-      "sha256": "8402d6e95c8a6a05caa44dfad4634799ac09c7b2af907d73f2a013d33daf11ca"
+      "bytes": 77149,
+      "sha256": "9c99078a1590c300fa9a572980d72d2408889c5a27ac8bf96bfbbe654fe7919f"
     },
     {
       "path": "icons/apple-touch-icon.png",
@@ -146,8 +146,8 @@
     {
       "path": "sw.js",
       "bytes": 1750,
-      "sha256": "c72174f8e601fe071885e971f13f0595c88b488be98b1ea691d3b9da50c2bfab"
+      "sha256": "88e066fb17ef4e78b84d808cd45809feccb16360b828646bcbfbfe63e0312699"
     }
   ],
-  "totalBytes": 375844
+  "totalBytes": 375725
 }
