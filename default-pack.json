@@ -1,9 +1,9 @@
 {
   "id": "ro.radiologie.explicate",
   "title": "Radiografii explicate",
-  "revision": "1.0.6",
-  "path": "packs/ro.radiologie.explicate-1.0.6-11848d21af63e019.study.zip",
+  "revision": "1.0.7",
+  "path": "packs/ro.radiologie.explicate-1.0.7-e949b95856fe16f7.study.zip",
   "cases": 75,
-  "bytes": 7779010,
-  "sha256": "11848d21af63e019bc1305092a42893bc8ab1993eccabebbe4e508c77743da8b"
+  "bytes": 8010493,
+  "sha256": "e949b95856fe16f7d09f74d68d89c31b071da3dbb5d87ccd63f23fd50d1b9c7c"
 }
