@@ -1,6 +1,6 @@
 import { caseCount, dateLabel, bytesLabel } from './core.js';
 import {
-  LIMITS, parseJSON, requireThat, validateFiles, safePath, coursePackId, studyBackupPacks,
+  LIMITS, ARCHIVE_LIMIT_LABEL, parseJSON, requireThat, validateFiles, safePath, coursePackId, studyBackupPacks,
 } from './schema.js';
 import {
   getMeta, setMeta, installPacks, removePack, learningSnapshot, learningVersion, validateLearning,
@@ -171,7 +171,7 @@ export async function importPackFile(ctx, file, owner = undefined) {
   const job = owner || packJobs.begin('Se importă pachetul', 'Se verifică arhiva și imaginile…');
   if (!job) return;
   try {
-    requireThat(file.size <= LIMITS.archive, 'Pachetul depășește limita de 32 MiB. Împarte colecția în pachete mai mici.');
+    requireThat(file.size <= LIMITS.archive, `Pachetul depășește limita de ${ARCHIVE_LIMIT_LABEL}. Împarte colecția în pachete mai mici.`);
     const result = await archiveJob('read', { file }, p => job.update(p * .45), job.signal);
     const prepared = await validateFiles(result.files, p => job.update(.45 + p * .5, 'Se verifică integritatea imaginilor…'));
     job.update(.94, 'Se pregătesc notițele pentru citire…');
@@ -208,7 +208,7 @@ export async function restoreBackup(ctx, file, owner = undefined) {
       toast('Progresul și cazurile salvate au fost restaurate.');
       return;
     }
-    requireThat(file.size <= LIMITS.archive, 'Backupul depășește limita de 32 MiB.');
+    requireThat(file.size <= LIMITS.archive, `Backupul depășește limita de ${ARCHIVE_LIMIT_LABEL}.`);
     const result = await archiveJob('read', { file }, p => job.update(p * .4), job.signal);
     const files = new Map(result.files.map(f => [f.name, f.data]));
     requireThat(files.has('backup.json'), 'Acesta este un pachet de studiu. Folosește „Importă pachet” din Bibliotecă.');

@@ -1,6 +1,6 @@
 import { caseCount, SECTION_LABELS, caseTitles } from './lib/core.js';
 import {
-  LIMITS, validatePack, validateFiles, imageDimensions, requireThat, studyBackupPacks, coursePackId,
+  LIMITS, ARCHIVE_LIMIT_LABEL, validatePack, validateFiles, imageDimensions, requireThat, studyBackupPacks, coursePackId,
 } from './lib/schema.js';
 import { packWithoutAnswerBanks } from './lib/pack-compat.js';
 import { archiveJob } from './lib/archive.js';
@@ -398,7 +398,7 @@ export function createStudioActions(ctx) {
   }
 
   async function importDraft(file) {
-    requireThat(file.size <= LIMITS.archive, 'Arhiva depășește limita de 32 MiB.');
+    requireThat(file.size <= LIMITS.archive, `Arhiva depășește limita de ${ARCHIVE_LIMIT_LABEL}.`);
     if (ctx.draft) await ctx.saveQueue.flushSaves(ctx.draft.id);
     ctx.status('Se verifică arhiva.');
     try {

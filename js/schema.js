@@ -2,6 +2,8 @@ export const LIMITS = Object.freeze({ archive: 72 * 1024 * 1024, total: 64 * 102
   entry: 12 * 1024 * 1024, json: 8 * 1024 * 1024, entries: 1200, cases: 500, diagnoses: 2500,
   pixels: 12_000_000, questions: 6000 });
 
+export const ARCHIVE_LIMIT_LABEL = `${LIMITS.archive / (1024 * 1024)} MiB`;
+
 export function requireThat(condition, message) { if (!condition) throw new Error(message); }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, max = 20000) => typeof value === 'string' && value.length <= max;

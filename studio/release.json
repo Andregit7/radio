@@ -1,7 +1,7 @@
 {
   "app": "radioeasy-studio",
   "version": "1.0.3",
-  "buildId": "e56b7c8ea6ad",
+  "buildId": "cee2df02aa9e",
   "files": [
     {
       "path": ".nojekyll",
@@ -120,8 +120,8 @@
     },
     {
       "path": "lib/schema.js",
-      "bytes": 30960,
-      "sha256": "b70aca78392239c1b4661cfb6a1ecc5bce73b91ec4c6a6b695d76c8382c7c90d"
+      "bytes": 31037,
+      "sha256": "0acc700676822deffbd9a9c376dd780fb55dc54621203f2c478437b3e44c1fdc"
     },
     {
       "path": "lib/sw-client.js",
@@ -135,8 +135,8 @@
     },
     {
       "path": "lib/zip.js",
-      "bytes": 7881,
-      "sha256": "fe7fbb154420229212e1751eb661b14745b7fb5dd2e1a0f12cc99af0b640945c"
+      "bytes": 8208,
+      "sha256": "4848642b1b5dd3ab9d4ea146fcb3e8f4619c767c650f2cc3b5454e244e0d46bf"
     },
     {
       "path": "manifest.webmanifest",
@@ -150,8 +150,8 @@
     },
     {
       "path": "studio-actions.js",
-      "bytes": 25269,
-      "sha256": "c19114b7396f84e8ae1124305321b72fba02d9a132d5f77c156838ef62755840"
+      "bytes": 25306,
+      "sha256": "c98f37cc518be503d5586a63dbbdfaf21c75d9522673f1d974fb1e072a79f3b2"
     },
     {
       "path": "studio-editors.js",
@@ -176,8 +176,8 @@
     {
       "path": "sw.js",
       "bytes": 2319,
-      "sha256": "9ad6c591e05849ad6ecbef07b9db7bd1e83604f6e2255c0584f794ae5b451ee8"
+      "sha256": "3cb06ad50495060c4092e2a39ccca58d688fe33277edaa9398edb8211eb2cd67"
     }
   ],
-  "totalBytes": 443338
+  "totalBytes": 443779
 }

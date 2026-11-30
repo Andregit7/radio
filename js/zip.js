@@ -1,20 +1,20 @@
 // Narrow ZIP container support: stored/deflated entries only. Inflation is performed
 // by the browser, never by downloaded code. All limits apply before AND after inflate.
-import { LIMITS, requireThat, safePath } from './schema.js';
+import { LIMITS, ARCHIVE_LIMIT_LABEL, requireThat, safePath } from './schema.js';
 const encoder=new TextEncoder();
 const table=Uint32Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++) n=(n&1)?0xedb88320^(n>>>1):n>>>1;return n>>>0;});
 export function crc32(bytes, previous=0) { let crc=previous^0xffffffff; for(const b of bytes) crc=table[(crc^b)&255]^(crc>>>8); return (crc^0xffffffff)>>>0; }
 
-export function inspectZip(buffer) {
+function scanZip(buffer) {
   const bytes=new Uint8Array(buffer), view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
-  requireThat(bytes.length>=22 && bytes.length<=LIMITS.archive,'Arhiva este goală, invalidă sau depășește 32 MiB.');
+  requireThat(bytes.length>=22 && bytes.length<=LIMITS.archive,`Arhiva este goală, invalidă sau depășește ${ARCHIVE_LIMIT_LABEL}.`);
   let end=-1;
   for(let p=bytes.length-22;p>=Math.max(0,bytes.length-65557);p--) if(view.getUint32(p,true)===0x06054b50 && p+22+view.getUint16(p+20,true)===bytes.length){end=p;break;}
   requireThat(end>=0,'Nu este o arhivă ZIP standard.');
   const count=view.getUint16(end+10,true),size=view.getUint32(end+12,true),offset=view.getUint32(end+16,true);
   requireThat(view.getUint16(end+4,true)===0 && view.getUint16(end+6,true)===0 && view.getUint16(end+8,true)===count,'Arhivele pe mai multe volume nu sunt acceptate.');
   requireThat(count>0 && count<=LIMITS.entries && offset+size===end,'Director ZIP invalid sau ZIP64 nesuportat.');
-  const decoder=new TextDecoder('utf-8',{fatal:true}), names=new Set(),entries=[],ranges=[];
+  const decoder=new TextDecoder('utf-8',{fatal:true}), names=new Set(),entries=[],directories=[],ranges=[];
   let p=offset,total=0;
   for(let i=0;i<count;i++) {
     requireThat(p+46<=end && view.getUint32(p,true)===0x02014b50,'Director ZIP incomplet.');
@@ -35,21 +35,27 @@ export function inspectZip(buffer) {
     if(method===0) requireThat(original===compressed,'Dimensiune ZIP necomprimat invalidă.');
     const mode=(view.getUint32(p+38,true)>>>16)&0xf000;
     requireThat(mode!==0xa000,'Legăturile simbolice nu sunt acceptate.');
-    if(directory) requireThat(original===0 && compressed===0,'Director ZIP cu conținut.');
+    if(directory) requireThat(original===0,'Director ZIP cu conținut.');
     ranges.push([local,start+compressed]);
-    if(!directory) entries.push({name,method,crc,compressed,original,start});
+    (directory ? directories : entries).push({name,method,crc,compressed,original,start});
     p+=46+nameLength+extra+comment;
   }
   requireThat(p===end,'Director ZIP ambiguu.');
   ranges.sort((a,b)=>a[0]-b[0]);
   requireThat(ranges.every((r,i)=>i===0 || r[0]>=ranges[i-1][1]),'Intrări ZIP suprapuse.');
+  return {bytes,entries,directories};
+}
+
+export function inspectZip(buffer) {
+  const {bytes,entries}=scanZip(buffer);
   return {bytes,entries};
 }
 
 export async function readZip(buffer,onProgress=_p=>{}) {
-  const {bytes,entries}=inspectZip(buffer), files=[];
+  const {bytes,entries,directories}=scanZip(buffer), files=[];
   let actualTotal=0;
-  for(const entry of entries) {
+  // Validate directories before reporting extraction progress for ordinary files.
+  for(const entry of directories.concat(entries)) {
     let stream=new Blob([bytes.subarray(entry.start,entry.start+entry.compressed)]).stream();
     if(entry.method===8) {
       let decompressor;
@@ -66,6 +72,7 @@ export async function readZip(buffer,onProgress=_p=>{}) {
       }
     }catch(error){await reader.cancel().catch(()=>{});throw error;}finally{reader.releaseLock();}
     requireThat(length===entry.original && crc===entry.crc,`Fișier corupt în arhivă: ${entry.name}`);
+    if(entry.name.endsWith('/')) continue;
     const data=new Uint8Array(length);let p=0;for(const part of parts){data.set(part,p);p+=part.length;}
     files.push({name:entry.name,data});onProgress(files.length/entries.length);
   }
@@ -91,5 +98,5 @@ export async function writeZip(files,onProgress=_p=>{}) {
   const centralSize=central.reduce((n,row)=>n+row.length,0),end=new Uint8Array(22),e=new DataView(end.buffer);
   e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,centralSize,true);e.setUint32(16,offset,true);
   const blob=new Blob([...chunks,...central,end],{type:'application/zip'});
-  requireThat(blob.size<=LIMITS.archive,'Arhiva depășește 32 MiB. Împarte materialele în pachete mai mici.');return blob;
+  requireThat(blob.size<=LIMITS.archive,`Arhiva depășește ${ARCHIVE_LIMIT_LABEL}. Împarte materialele în pachete mai mici.`);return blob;
 }
