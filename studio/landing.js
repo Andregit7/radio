@@ -42,7 +42,7 @@ export function studioLanding({drafts,activeId,onNew,onOpenZip,onOpenDraft,onDel
   officialPack,onDownloadCourse,onCopyCourse,courseChecking}){
   const active=drafts.find(row=>row.id===activeId);
   const saved=drafts.length?button([icon('book',18),'Pachete salvate'],()=>chooseDraft(drafts,activeId,onOpenDraft,onDeleteDraft),'button secondary'):null;
-  return el('main',{class:'studio-landing'},
+  return el('main', { class: 'studio-landing', id: 'studio-main', tabindex: '-1' },
     el('section',{class:'studio-launch-card','aria-labelledby':'studio-launch-title'},
       el('div',{class:'studio-launch-brand'},
         el('img',{src:'./icons/icon.svg',alt:'',width:56,height:56}),

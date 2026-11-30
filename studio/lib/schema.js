@@ -1,5 +1,5 @@
-export const LIMITS = Object.freeze({ archive: 32 * 1024 * 1024, total: 64 * 1024 * 1024,
-  entry: 12 * 1024 * 1024, json: 3 * 1024 * 1024, entries: 1200, cases: 500, diagnoses: 2500,
+export const LIMITS = Object.freeze({ archive: 72 * 1024 * 1024, total: 64 * 1024 * 1024,
+  entry: 12 * 1024 * 1024, json: 8 * 1024 * 1024, entries: 1200, cases: 500, diagnoses: 2500,
   pixels: 12_000_000, questions: 6000 });
 
 export function requireThat(condition, message) { if (!condition) throw new Error(message); }
@@ -85,8 +85,9 @@ export function studyBackupPacks(raw, files) {
   return entries;
 }
 
+const MAX_ANNOTATION_POINTS = 10000;
 function points(row, minimum) {
-  return Array.isArray(row) && row.length >= minimum &&
+  return Array.isArray(row) && row.length >= minimum && row.length <= MAX_ANNOTATION_POINTS &&
     row.every(point => Array.isArray(point) && point.length === 2 && point.every(range));
 }
 
@@ -104,9 +105,9 @@ export function validateAnnotation(row, imageIds, itemIds, version = 1) {
   if (row.shape === 'ellipse') requireThat([row.cx, row.cy, row.rx, row.ry].every(range) && row.rx > 0 && row.ry > 0, 'Elipsă invalidă.');
   if (row.shape === 'rect') requireThat([row.x, row.y, row.width, row.height].every(range) && row.width > 0 && row.height > 0, 'Dreptunghi invalid.');
   if (row.shape === 'arrow') requireThat([row.x1, row.y1, row.x2, row.y2].every(range), 'Săgeată invalidă.');
-  if (row.shape === 'polygon') requireThat(points(row.points, 3) && nonCollinear(row.points), 'Poligon invalid.');
+  if (row.shape === 'polygon') requireThat(points(row.points, 3) && nonCollinear(row.points), 'Poligon invalid sau prea multe puncte.');
   if (row.shape === 'polyline') requireThat(v2 && points(row.points, 2) && row.points.some(([x, y]) =>
-    x !== row.points[0][0] || y !== row.points[0][1]), 'Contur liber invalid.');
+    x !== row.points[0][0] || y !== row.points[0][1]), 'Contur liber invalid sau prea multe puncte.');
   let style;
   if (row.style !== undefined) {
     requireThat(v2, 'Stilurile de adnotare necesită pachetul versiunea 2.');
@@ -201,7 +202,9 @@ export function validatePack(raw) {
     return { chapterId: bank.chapterId, sections };
   });
   const banks = new Map(chapterBanks.map(bank => [bank.chapterId, { ...bank, index: bankIndex(bank) }]));
-  const scopes = curriculum.scopes || [{ id: 'all', label: 'Toată materia', chapterIds: [...chapterIds] }];
+  const scopes = Array.isArray(curriculum.scopes) && curriculum.scopes.length
+    ? curriculum.scopes
+    : [{ id: 'all', label: 'Toată materia', chapterIds: [...chapterIds] }];
   requireThat(list(scopes, 30) && scopes.every(object) && unique(scopes) && scopes.every(row => id(row.id) && text(row.label, 160) && list(row.chapterIds, 50) && row.chapterIds.length && row.chapterIds.every(v => chapterIds.has(v))), 'Domenii de examen invalide.');
   requireThat(list(raw.diagnoses, LIMITS.diagnoses) && raw.diagnoses.every(object) && unique(raw.diagnoses), 'Catalog de diagnostice invalid.');
   const diagnoses = new Map(raw.diagnoses.map(row => {
@@ -214,7 +217,9 @@ export function validatePack(raw) {
   requireThat(list(raw.cases, LIMITS.cases) && raw.cases.length && raw.cases.every(object) && unique(raw.cases), 'Lista de cazuri este goală sau invalidă.');
   const assets = new Map();
   const cases = raw.cases.map(item => {
-    requireThat(object(item) && id(item.id) && chapterIds.has(item.chapterId) && text(item.title, 200) && list(item.diagnosisIds, 20) && item.diagnosisIds.every(v => diagnoses.has(v)), 'Caz cu identificare sau diagnostic invalid.');
+    requireThat(object(item) && id(item.id) && chapterIds.has(item.chapterId) && text(item.title, 200) &&
+      list(item.diagnosisIds, 20) && item.diagnosisIds.every(v => diagnoses.get(v)?.chapterIds.includes(item.chapterId)),
+      'Caz cu identificare invalidă sau diagnostic care nu aparține capitolului.');
     requireThat(list(item.images, 8) && item.images.length && item.images.every(object) && unique(item.images), 'Imaginile cazului sunt invalide.');
     const images = item.images.map(image => {
       requireThat(object(image) && id(image.id) && safePath(image.path) && /^images\/.+\.(png|jpe?g)$/i.test(image.path), 'Sunt acceptate numai imagini PNG/JPEG în directorul images/.');
@@ -285,7 +290,9 @@ export function validatePack(raw) {
           requireThat(field, 'Câmp de observație necunoscut.');
           if (field.kind === 'measurementMm') {
             requireThat(Number.isFinite(value) && value > 0 && value <= 2000, 'Măsurarea este invalidă.');
-            values[fieldId] = Math.round(value * 10) / 10;
+            const rounded = Math.round(value * 10) / 10;
+            requireThat(rounded > 0, 'Măsurarea este prea mică pentru precizia de 0,1 mm.');
+            values[fieldId] = rounded;
           } else {
             requireThat(list(value, OBSERVATION_FIELD_LIMITS.options) && value.length && new Set(value).size === value.length &&
               field.options && value.every(optionId => field.options.some(option => option.id === optionId)), 'Selecțiile câmpului sunt invalide.');

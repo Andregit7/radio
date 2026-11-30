@@ -7,13 +7,14 @@ import { el, button, link, badge, icon, toast, modal } from './dom.js';
 import { imageViewer } from './viewer.js';
 import { caseComparisonLayers, caseInterpretation } from './case-interpretation.js';
 import {
-  EXERCISE_LABELS, SECTION_PROMPTS, availableExercises, assessmentMean, recordSelfAssessment,
+  EXERCISE_LABELS, SECTION_PROMPTS, DEFAULT_INTERPRETATION_TARGET, validInterpretationTarget,
+  availableExercises, assessmentMean, recordSelfAssessment,
   sessionAnswer, advanceSession, finishSessionEarly, receivedAnswers, selfAssessmentItems,
   canonicalDiagnosisLabels, validNoteScore,
 } from './exercises.js';
 import {
   SESSION_VERSION, METHOD_COPY, STUDY_METHODS, DUE_LABEL, DUE_INFO, VERIFIED_INFO,
-  activePack, act, setViewerMode, packRecovery, noPack, chapterLabel,
+  activePack, act, setViewerMode, packRecovery, noPack, chapterLabel, friendlyError,
 } from './study-state.js';
 import { heading, stat, bar, pct, infoTip, imageThumb } from './study-ui.js';
 
@@ -65,13 +66,13 @@ export async function commitSession(state, nextSession, changed = null) {
   if (changed) state[changed.collection] = updated;
 }
 
-export function attemptRecord(record, q, answer, selfAssessed) {
+export function attemptRecord(record, q, answer, selfAssessed, target = DEFAULT_INTERPRETATION_TARGET) {
   const key = progressKey(record.id, q.id, q.kind);
   const signature = questionSignature(q);
   const compute = previous => {
     const compatible = matchingProgress(previous, q);
     const updated = selfAssessed
-      ? recordSelfAssessment(compatible, answer.scores)
+      ? recordSelfAssessment(compatible, answer.scores, Date.now(), target)
       : scheduleReview(compatible, answer.correct);
     return { ...updated, signature, sectionId: q.sectionId, chapterId: q.chapterId, caseId: q.caseId };
   };
@@ -86,32 +87,60 @@ export async function saveVerification(state, record, index, verification, advan
   const rating = q.kind === 'interpretation';
   const updated = { ...answer, ...verification };
   const next = advance ? advanceSession(session, updated) : sessionAnswer(session, updated, index);
-  const changed = attemptRecord(record, q, updated, rating);
+  const changed = attemptRecord(record, q, updated, rating, state.interpretationTarget);
   await commitSession(state, next, changed);
 }
 
-function noteRatingPanel(source, answer, onChange = null) {
+function noteRatingPanel(source, answer, onChange = null, { target = DEFAULT_INTERPRETATION_TARGET, onTargetChange = null } = {}) {
   const notes = selfAssessmentItems(source);
   const ratings = new Map((answer.scores || []).map(row => [row.id, row.score]));
+  let activeTarget = validInterpretationTarget(target) ? target : DEFAULT_INTERPRETATION_TARGET;
   const groups = new Map();
   for (const note of notes) {
     if (!groups.has(note.sectionId)) groups.set(note.sectionId, []);
     groups.get(note.sectionId).push(note);
   }
   const status = onChange ? el('p', { class: 'field-help self-check-status', role: 'status', 'aria-live': 'polite' }) : null;
+  const targetBox = onChange
+    ? el('div', { class: 'self-check-target' },
+      el('label', { class: 'self-check-target-row' },
+        el('span', {}, 'Nota-țintă (prag pentru „Corect”)'),
+        el('select', {
+          class: 'select',
+          onchange: event => {
+            const next = Number(/** @type {HTMLSelectElement} */ (event.target).value);
+            if (!validInterpretationTarget(next)) return;
+            activeTarget = next;
+            syncStatus();
+            onTargetChange?.(next);
+          },
+        }, ...Array.from({ length: 6 }, (_, i) => i + 5).map(grade =>
+          el('option', { value: String(grade), selected: grade === activeTarget }, `${grade}/10`)))),
+      el('p', { class: 'field-help' },
+        'Dacă media notelor tale este sub nota-țintă aleasă, cazul intră la „De revăzut” (revine în 10 minute, iar seria de reușite se resetează). Dacă atingi sau depășești ținta, intervalul de recapitulare crește.'))
+    : null;
   const root = el('div', { class: 'self-check' }, el('h3', {}, 'Autoevaluare'),
     el('p', { class: 'field-help' }, answer.scores
       ? 'Notele tale pentru fiecare punct din explicație.'
       : 'Compară interpretarea ta cu explicația. Alege o notă pentru fiecare punct, de la 0 (omis sau greșit) la 10 (complet și corect).'),
+    targetBox,
     status);
   const rowsById = new Map();
   function syncStatus() {
     if (!status) return;
     const remaining = notes.filter(note => !validNoteScore(ratings.get(note.id))).length;
     const scored = notes.length - remaining;
-    status.textContent = remaining === 0
-      ? `Toate cele ${notes.length} puncte sunt notate.`
-      : `${scored} / ${notes.length} puncte notate · mai ${remaining === 1 ? 'este 1 punct' : `sunt ${remaining} puncte`}`;
+    if (remaining === 0 && notes.length > 0) {
+      const current = notes.map(row => ({ id: row.id, score: ratings.get(row.id) }));
+      const mean = assessmentMean(current);
+      const sum = current.reduce((total, row) => total + row.score, 0);
+      const passed = sum >= activeTarget * notes.length;
+      status.textContent = `Toate cele ${notes.length} puncte sunt notate · Media ${scoreLabel(mean)} (${passed
+        ? 'atinge ținta — intervalul crește'
+        : `sub ${activeTarget}/10 — va fi marcat „De revăzut”`}).`;
+    } else {
+      status.textContent = `${scored} / ${notes.length} puncte notate · mai ${remaining === 1 ? 'este 1 punct' : `sunt ${remaining} puncte`}`;
+    }
     for (const [id, row] of rowsById) {
       row.classList.toggle('needs-score', scored > 0 && !validNoteScore(ratings.get(id)));
     }
@@ -146,7 +175,7 @@ export function openLastAssessment(source, assessment) {
     [button('Închide', () => dialog.close(), 'button secondary')]);
 }
 
-function verificationControls(record, q, source, answer, onVerify, actionLabel) {
+function verificationControls(state, record, q, source, answer, onVerify, actionLabel) {
   const root = el('div');
   if (q.kind === 'catalogue') {
     root.append(diagnosisReference(record, source));
@@ -160,10 +189,14 @@ function verificationControls(record, q, source, answer, onVerify, actionLabel) 
   }
   let scores;
   const save = onVerify ? /** @type {HTMLButtonElement} */ (button(actionLabel, act(() => onVerify({ scores })), 'button', { disabled: true })) : null;
+  const updateTarget = next => {
+    state.interpretationTarget = next;
+    setMeta('interpretationTarget', next).catch(error => toast(friendlyError(error), true));
+  };
   root.append(noteRatingPanel(source, answer, onVerify ? rows => {
     scores = rows;
     save.disabled = !scores.length || !scores.every(row => validNoteScore(row.score));
-  } : null));
+  } : null, { target: state.interpretationTarget, onTargetChange: onVerify ? updateTarget : null }));
   if (save) root.append(el('div', { class: 'question-actions' }, save));
   return root;
 }
@@ -297,7 +330,7 @@ function renderQuestion(ctx, main, record, session) {
       panel.append(el('div', { class: 'learner-answer' },
         el('span', {}, 'Răspunsul tău'), learnerAnswerBlock(q, stored)));
     }
-    panel.append(verificationControls(record, q, source, stored,
+    panel.append(verificationControls(state, record, q, source, stored,
       verification => proceed(() => saveVerification(state, record, session.index, verification, true)),
       final ? 'Salvează și vezi rezultatul' : 'Salvează și continuă'));
   } else {
@@ -321,7 +354,15 @@ function renderQuestion(ctx, main, record, session) {
     function addField(id, label, help = null) {
       const input = /** @type {HTMLTextAreaElement} */ (el('textarea', { class: 'interpretation-input', rows: diagnosis ? '2' : '3', maxlength: '4000' }));
       fields.set(id, input);
-      if (diagnosis) input.addEventListener('input', () => { submit.disabled = !input.value.trim(); });
+      if (diagnosis) {
+        input.addEventListener('input', () => { submit.disabled = !input.value.trim(); });
+        input.addEventListener('keydown', event => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !submit.disabled) {
+            event.preventDefault();
+            submit.click();
+          }
+        });
+      }
       panel.append(el('label', { class: 'interpretation-field' }, el('span', { class: 'field-label' }, label),
         help ? el('span', { class: 'field-help' }, help) : null, input));
     }
@@ -382,7 +423,7 @@ function openExplanation(ctx, record, session, index) {
       ? el('div', { class: 'learner-answer' }, el('span', {}, 'Răspunsul tău'), learnerAnswerBlock(q, answer))
       : null,
     answer.skipped && q.kind === 'interpretation' ? null
-      : verificationControls(record, q, source, answer, verify, 'Salvează autoevaluarea'),
+      : verificationControls(state, record, q, source, answer, verify, 'Salvează autoevaluarea'),
     el('details', { class: 'complete-explanation' }, el('summary', {}, 'Vezi explicația completă'), notes.node));
   const dialog = modal(source.title + ' · ' + exerciseLabel(q), body,
     [button('Înapoi la rezultate', () => dialog.close(), 'button secondary')],

@@ -112,17 +112,42 @@ const ctx = {
 
 const saveQueue = createSaveQueue({
   getProject: id => projects.get(id),
-  writeDraft: async (record, files, savedFiles) => writeDraft(await ensureDb(), record, files, savedFiles),
+  writeDraft: async (record, files, savedFiles, options) => writeDraft(await ensureDb(), record, files, savedFiles, true, options),
   draftSummary,
   onSavedSummary: (entry, id, upToDate) => {
     ctx.drafts = [...ctx.drafts.filter(row => row.id !== entry.id), entry];
     if (ctx.draft?.id === id) status(upToDate ? 'Salvat local' : 'Se salvează…');
   },
   onStatus: (message, id) => { if (!id || ctx.draft?.id === id) status(message); },
-  onError: error => toast(error.message, true),
+  onError: (error, id) => {
+    if (/** @type {{code?: string}} */ (error).code === 'DRAFT_CONFLICT') showDraftConflict(id);
+    else toast(error.message, true);
+  },
 });
 ctx.saveQueue = saveQueue;
 ctx.actions = createStudioActions(ctx);
+
+let conflictId = null;
+function showDraftConflict(id) {
+  if (!id || conflictId === id) return;
+  conflictId = id;
+  const dialog = modal('Schița a fost modificată în altă fereastră',
+    el('div', { class: 'modal-body' },
+      el('p', {}, 'Altă fereastră a salvat această schiță după ce ai deschis-o aici. Alege ce versiune păstrezi.'),
+      el('p', {}, 'Reîncărcarea pierde modificările din această fereastră. Păstrarea versiunii tale le suprascrie pe cele salvate în cealaltă fereastră.')),
+    [
+      button('Reîncarcă din stocare', () => { dialog.close(); location.reload(); }, 'button secondary'),
+      button('Păstrează versiunea mea', act(async () => {
+        dialog.close();
+        try {
+          await saveQueue.saveNow(id, { force: true });
+          toast('Versiunea din această fereastră a fost salvată.');
+        } catch (error) {
+          toast(error.message, true);
+        }
+      }), 'button danger'),
+    ], { stacked: true, onDispose: () => { if (conflictId === id) conflictId = null; } });
+}
 
 function updateCheckLabel() {
   return updateChecking ? 'Se verifică…' : 'Verifică actualizări';
@@ -173,7 +198,7 @@ async function checkForUpdates() {
   refreshUpdateControls();
   const [app, course] = await Promise.allSettled([
     sw.checkAppUpdate(),
-    checkCoursePack(await ensureDb(), () => ctx.officialPack, value => { ctx.officialPack = value; }),
+    checkCoursePack(await ensureDb(), () => ctx.officialPack, value => { ctx.officialPack = value; }, { installIfMissing: false }),
   ]);
   const courseMessage = course.status === 'fulfilled'
     ? course.value
@@ -423,7 +448,7 @@ function render() {
   syncSidebarToggle(sidebarToggle);
   const side = el('aside', { class: 'studio-sidebar', id: 'studio-sidebar', 'data-scroll-key': 'sidebar' },
     el('div', { class: 'studio-sidebar-head' }, workspaceHeader, sidebarToggle), sidebarNav());
-  const work = el('main', { class: 'studio-workspace', 'data-scroll-key': `workspace:${ctx.tab}` });
+  const work = el('main', { class: 'studio-workspace', id: 'studio-main', tabindex: '-1', 'data-scroll-key': `workspace:${ctx.tab}` });
   if (ctx.tab !== 'case') work.append(el('div', { class: 'studio-section-tools' }, undoControl(ctx)));
   if (ctx.tab === 'case') renderCaseEditor(work);
   else if (ctx.tab === 'catalogue') renderCatalogue(ctx, work);
@@ -459,14 +484,18 @@ document.getElementById('open-pack').addEventListener('change', act(async event 
   input.value = '';
   if (file) await ctx.actions.importDraft(file);
 }));
-document.getElementById('add-image').addEventListener('change', act(async event => {
+const addImageInput = document.getElementById('add-image');
+addImageInput.addEventListener('cancel', () => { ctx.pendingChapterId = null; });
+addImageInput.addEventListener('change', act(async event => {
   const input = /** @type {HTMLInputElement} */ (event.target);
   const file = input.files[0];
   input.value = '';
   if (file) await ctx.actions.addImage(file);
   else ctx.pendingChapterId = null;
 }));
-document.getElementById('add-case-image').addEventListener('change', act(async event => {
+const addCaseImageInput = document.getElementById('add-case-image');
+addCaseImageInput.addEventListener('cancel', () => { ctx.pendingUpload = null; });
+addCaseImageInput.addEventListener('change', act(async event => {
   const input = /** @type {HTMLInputElement} */ (event.target);
   const file = input.files[0];
   const upload = ctx.pendingUpload;

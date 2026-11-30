@@ -16,6 +16,7 @@ import { activeBuildId, latestRelease } from './sw-client.js';
 import {
   isCoursePack, courseRecord, originLabel, act, friendlyError,
   listStudyPacks, preflightConversion, filesForPack, syncSession, reloadLearning,
+  activeSelectionAfterInstall,
 } from './study-state.js';
 import { heading } from './study-ui.js';
 
@@ -57,8 +58,11 @@ export async function exportProgress(ctx) {
   if (!job) return;
   try {
     const snapshot = await learningSnapshot(state.packs);
+    const text = JSON.stringify(snapshot, null, 2);
+    requireThat(new TextEncoder().encode(text).byteLength <= LIMITS.json,
+      `Backupul de progres depășește limita de ${bytesLabel(LIMITS.json)} și nu ar putea fi restaurat.`);
     job.lock();
-    download(new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' }),
+    download(new Blob([text], { type: 'application/json' }),
       `radioeasy-progres-${new Date().toISOString().slice(0, 10)}.json`);
     await recordExport(state, render);
   } catch (error) {
@@ -109,7 +113,10 @@ export async function exportFull(ctx) {
       packs: snapshot.packs.map(row => ({ id: row.record.id, revision: row.record.pack.revision })),
       progress, selfAssessments, bookmarks: snapshot.learning.bookmarks, visited: snapshot.learning.visited, packFolders,
     };
-    files.unshift({ name: 'backup.json', data: JSON.stringify(backup) });
+    const backupText = JSON.stringify(backup);
+    requireThat(new TextEncoder().encode(backupText).byteLength <= LIMITS.json,
+      `Progresul depășește limita de ${bytesLabel(LIMITS.json)} pentru un backup care poate fi restaurat.`);
+    files.unshift({ name: 'backup.json', data: backupText });
     const result = await archiveJob('write', { files }, p => job.update(.25 + p * .75, 'Se scrie arhiva de backup…'), job.signal);
     job.lock();
     download(result.blob, `radioeasy-backup-complet-${new Date().toISOString().slice(0, 10)}.zip`);
@@ -150,6 +157,7 @@ async function commitPack(ctx, prepared, expectedToken = null) {
   state.chapter = 'all';
   state.page = 0;
   state.query = '';
+  state.onlyBookmarks = false;
   location.hash = 'library';
   await render();
   toast(`Pachet disponibil pe dispozitiv: ${caseCount(prepared.pack.cases.length)}.`);
@@ -312,7 +320,7 @@ async function loadDefaultPack(ctx, manifest, previous, owner = undefined) {
     job.update(.95, 'Se salvează pachetul pe dispozitiv.');
     job.lock();
     await installPacks([prepared], null, { expectedToken: previous?.token ?? null, sha256: manifest.sha256 },
-      { select: previous ? null : coursePackId(manifest.id) });
+      { select: activeSelectionAfterInstall(previous, state.activeId, coursePackId(manifest.id)) });
     state.packs = await listStudyPacks();
     state.activeId = (await getMeta('activeId')) ?? state.packs[0]?.id ?? null;
     await syncSession(state);
@@ -320,6 +328,7 @@ async function loadDefaultPack(ctx, manifest, previous, owner = undefined) {
       state.page = 0;
       state.chapter = 'all';
       state.query = '';
+      state.onlyBookmarks = false;
       if (state.route !== 'library') location.hash = 'library';
     }
     await render();
@@ -358,7 +367,7 @@ export async function checkForUpdates(ctx) {
     const record = courseRecord(state, manifest);
     const action = defaultPackAction(manifest, record);
     let packError = packResult.status === 'rejected' ? packResult.reason : null;
-    if (action === 'install' || action === 'update') {
+    if (action === 'update') {
       try { await offerDefaultPack(ctx, manifest, job); }
       catch (error) { packError = error; }
     }
@@ -380,12 +389,13 @@ export async function checkForUpdates(ctx) {
     if (state.route === 'library' || state.route === 'settings') await render();
     if (packError) { toast(friendlyError(packError), true); return; }
     if (appResult.status === 'rejected') { toast('Nu am putut verifica aplicația. Verifică conexiunea și încearcă din nou.', true); return; }
-    if (action === 'install' || action === 'update') return;
+    if (action === 'update') return;
     const status = appResult.status === 'fulfilled' ? appResult.value : null;
     if (status === 'unavailable') toast('Verificarea aplicației nu este disponibilă în acest browser.', true);
     else if (status === 'unknown') toast('Nu am putut identifica versiunea instalată. Reîncarcă pagina și încearcă din nou.', true);
     else if (status === 'offline') toast('Reconectează-te la internet și încearcă din nou.', true);
     else if (status === 'uncontrolled') toast('Aplicația nu rulează încă din memoria offline. Reîncarcă pagina o dată, apoi verifică din nou.', true);
+    else if (action === 'install') toast('Pachetul oficial de curs este disponibil pentru descărcare în Bibliotecă.');
     else toast('Ai deja cele mai recente versiuni.');
   } catch (error) {
     if (error.name !== 'AbortError') throw error;
@@ -399,24 +409,19 @@ export async function checkForUpdates(ctx) {
 export async function renderSettings(ctx, main, token, isCurrentRender) {
   const { state, sw, render, onPickBackup } = ctx;
   main.append(heading('Date & instalare', 'Copie de siguranță, instalare și materiale.'));
-  const lastExport = await getMeta('lastExportAt', 0);
-  const [currentBuild, latest, packManifest] = await Promise.all([
-    activeBuildId(),
-    latestRelease(),
-    refreshDefaultPack(state).catch(() => state.defaultPack),
-  ]);
-  if (!isCurrentRender(token)) return;
   const installedPack = state.packs.find(row => isCoursePack(row));
-  const buildLabel = currentBuild?.state === 'known' ? currentBuild.buildId
-    : currentBuild?.state === 'uncontrolled' ? 'Neactivat încă (reîncarcă pagina)'
-      : 'Se inițializează';
+  const lastExportValue = el('strong', {}, 'Se verifică…');
+  const buildValue = el('strong', {}, 'Se inițializează');
+  const latestValue = el('strong', {}, 'Se verifică…');
+  const latestPackValue = el('strong', {}, state.defaultPack ? `versiunea ${state.defaultPack.revision}` : 'Se verifică…');
+
   const backup = el('section', { class: 'settings-card' }, el('h2', {}, icon('download', 19), 'Copie de siguranță'),
     el('p', {}, 'Salvează progresul într-un fișier. Pentru imagini și explicații, folosește copia completă.'),
-    el('div', { class: 'detail-row' }, el('span', {}, 'Ultima copie'), el('strong', {}, dateLabel(lastExport))),
-    el('div', { class: 'detail-row' }, el('span', {}, 'Build activ'), el('strong', {}, buildLabel)),
-    el('div', { class: 'detail-row' }, el('span', {}, 'Ultimul build publicat'), el('strong', {}, latest?.buildId || 'Nu poate fi verificat')),
+    el('div', { class: 'detail-row' }, el('span', {}, 'Ultima copie'), lastExportValue),
+    el('div', { class: 'detail-row' }, el('span', {}, 'Build activ'), buildValue),
+    el('div', { class: 'detail-row' }, el('span', {}, 'Ultimul build publicat'), latestValue),
     el('div', { class: 'detail-row' }, el('span', {}, 'Pachet de curs instalat'), el('strong', {}, installedPack ? `versiunea ${installedPack.pack.revision}` : 'Neinstalat')),
-    el('div', { class: 'detail-row' }, el('span', {}, 'Ultimul pachet publicat'), el('strong', {}, packManifest ? `versiunea ${packManifest.revision}` : 'Nu poate fi verificat')),
+    el('div', { class: 'detail-row' }, el('span', {}, 'Ultimul pachet publicat'), latestPackValue),
     el('div', { class: 'button-row' },
       button([icon('download', 15), 'Salvează progresul'], act(() => exportProgress(ctx))),
       button('Salvează tot, cu imagini', act(() => exportFull(ctx)), 'button secondary', { disabled: !state.packs.length })),
@@ -464,6 +469,7 @@ export async function renderSettings(ctx, main, token, isCurrentRender) {
           state.page = 0;
           state.chapter = 'all';
           state.query = '';
+          state.onlyBookmarks = false;
           await render();
         }), 'button ghost') : null,
         record.conversionError ? button('Recuperează', act(() => exportFull(ctx)), 'button secondary')
@@ -471,4 +477,26 @@ export async function renderSettings(ctx, main, token, isCurrentRender) {
         button('Elimină', () => confirmRemove(ctx, record), 'button danger'))));
   }
   main.append(el('div', { class: 'settings-grid' }, backup, install, privacy, reset, packs));
+
+  getMeta('lastExportAt', 0).then(lastExport => {
+    if (isCurrentRender(token)) lastExportValue.textContent = dateLabel(lastExport);
+  }).catch(() => {
+    if (isCurrentRender(token)) lastExportValue.textContent = dateLabel(0);
+  });
+  activeBuildId().then(currentBuild => {
+    if (!isCurrentRender(token)) return;
+    buildValue.textContent = currentBuild?.state === 'known' ? currentBuild.buildId
+      : currentBuild?.state === 'uncontrolled' ? 'Neactivat încă (reîncarcă pagina)'
+        : 'Se inițializează';
+  }).catch(() => {});
+  latestRelease().then(latest => {
+    if (isCurrentRender(token)) latestValue.textContent = latest?.buildId || 'Nu poate fi verificat';
+  }).catch(() => {
+    if (isCurrentRender(token)) latestValue.textContent = 'Nu poate fi verificat';
+  });
+  refreshDefaultPack(state).then(packManifest => {
+    if (isCurrentRender(token)) latestPackValue.textContent = packManifest ? `versiunea ${packManifest.revision}` : 'Nu poate fi verificat';
+  }).catch(() => {
+    if (isCurrentRender(token)) latestPackValue.textContent = state.defaultPack ? `versiunea ${state.defaultPack.revision}` : 'Nu poate fi verificat';
+  });
 }

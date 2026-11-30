@@ -146,15 +146,15 @@ export function renderCases(ctx, main) {
       ? el('div', { class: 'case-grid' }, ...items.map(item => link([
         el('div', { class: 'case-photo' }, imageThumb(record, item, '', dispose => thumbnails.push(dispose)), badge(chapterLabel(pack, item.chapterId))),
         el('div', { class: 'case-card-copy' }, el('h3', {}, item.title),
-          el('p', {}, pack.diagnoses.find(d => d.id === item.diagnosisIds[0])?.label || 'Interpretare din notițe'),
+          el('p', {}, (item.diagnosisIds || []).map(id => diagnosisIndex.get(id)?.label).filter(Boolean).join('; ') || 'Interpretare din notițe'),
           el('div', { class: 'case-meta' }, el('span', {}, coverageLabel(item)), state.visited.includes(visitKey(record, item)) ? icon('check', 14) : el('span', {}, 'Deschide →'))),
       ], `#case/${item.id}`, 'case-card')))
       : el('div', { class: 'no-results' }, 'Niciun caz nu corespunde filtrelor.'));
     if (candidates.length > 12) {
       results.append(el('div', { class: 'pagination' },
-        button('Înapoi', () => { state.page--; draw(); }, 'button secondary', { disabled: state.page === 0 }),
+        button('Înapoi', () => { state.page--; draw(); results.scrollIntoView({ block: 'start' }); }, 'button secondary', { disabled: state.page === 0 }),
         el('span', {}, `${start + 1}–${Math.min(start + 12, candidates.length)} din ${candidates.length}`),
-        button('Înainte', () => { state.page++; draw(); }, 'button secondary', { disabled: start + 12 >= candidates.length })));
+        button('Înainte', () => { state.page++; draw(); results.scrollIntoView({ block: 'start' }); }, 'button secondary', { disabled: start + 12 >= candidates.length })));
     }
   }
   draw();

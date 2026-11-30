@@ -12,9 +12,9 @@
  * Single-owner coordinator for Study pack, restore, export, and update jobs.
  * One active job owns the modal and file picker lifecycle from start through
  * validation, confirmation, commit, and cleanup.
- * @param {{ createDialog: (title: string, message: string) => PackJobHandle }} options
+ * @param {{ createDialog: (title: string, message: string) => PackJobHandle, onBlocked?: (label: string) => void }} options
  */
-export function createPackJobController({ createDialog }) {
+export function createPackJobController({ createDialog, onBlocked = () => {} }) {
   /** @type {PackJobHandle | null} */
   let active = null;
   /** @type {WeakMap<HTMLInputElement, PackJobHandle>} */
@@ -26,7 +26,7 @@ export function createPackJobController({ createDialog }) {
    * @returns {PackJobHandle | null}
    */
   function begin(label, message) {
-    if (active) return null;
+    if (active) { onBlocked(label); return null; }
     const job = createDialog(label, message);
     active = job;
     job.signal.addEventListener('abort', () => end(job), { once: true });
@@ -45,7 +45,6 @@ export function createPackJobController({ createDialog }) {
    * @param {HTMLInputElement} input
    */
   function pick(input) {
-    if (active) return null;
     const job = begin('Alege fișierul', 'Selectează fișierul de pe dispozitiv.');
     if (!job) return null;
     pickerOwners.set(input, job);

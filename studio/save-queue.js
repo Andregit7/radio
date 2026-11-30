@@ -4,7 +4,7 @@
  * continuation fires.
  * @param {{
  *   getProject: (id: string) => any,
- *   writeDraft: (record: any, files: Map<string, Blob>, savedFiles: Map<string, Blob>) => Promise<string>,
+ *   writeDraft: (record: any, files: Map<string, Blob>, savedFiles: Map<string, Blob>, options?: { force?: boolean }) => Promise<string>,
  *   draftSummary: (record: any) => any,
  *   onSavedSummary?: (entry: any, id: string, upToDate: boolean) => void,
  *   onStatus?: (message: string, id?: string) => void,
@@ -32,8 +32,21 @@ export function createSaveQueue({
   }
 
   function clearTimer(id) {
-    if (!id) return;
-    clearTimeout(stateFor(id).timer);
+    if (!id || !saveState.has(id)) return;
+    clearTimeout(saveState.get(id).timer);
+  }
+
+  function snapshotDirty(id) {
+    if (!id || !saveState.has(id)) return 0;
+    return saveState.get(id).dirty;
+  }
+
+  function revertTouch(id, previousDirty) {
+    if (!id || !saveState.has(id)) return;
+    const state = saveState.get(id);
+    clearTimeout(state.timer);
+    state.dirty = Math.max(state.committed, previousDirty);
+    onStatus(state.committed >= state.dirty ? 'Salvat local' : 'Nesalvat', id);
   }
 
   function touch(id) {
@@ -50,16 +63,20 @@ export function createSaveQueue({
     }, delayMs);
   }
 
-  async function saveNow(id) {
+  async function saveNow(id, { force = false } = {}) {
     if (!id) return;
     const state = stateFor(id);
     const project = getProject(id);
     clearTimeout(state.timer);
-    if (!project || state.deleted) return;
+    if (!project) {
+      if (!state.deleted && state.committed < state.dirty) throw new Error('Proiectul nu mai este disponibil. Redeschide schița.');
+      return;
+    }
+    if (state.deleted) return;
     if (state.inFlight) {
       await state.inFlight;
       if (state.committed >= state.dirty) return;
-      return saveNow(id);
+      return saveNow(id, { force });
     }
     if (state.committed >= state.dirty) return;
     const generation = state.dirty;
@@ -67,7 +84,7 @@ export function createSaveQueue({
       const files = new Map(project.files);
       const record = { ...project, updatedAt: Date.now() };
       const entry = draftSummary(record);
-      project.storageToken = await writeDraft(record, files, project.savedFiles ?? new Map());
+      project.storageToken = await writeDraft(record, files, project.savedFiles ?? new Map(), { force });
       project.savedFiles = files;
       project.legacy = false;
       if (state.deleted) return;
@@ -79,7 +96,7 @@ export function createSaveQueue({
     catch (error) { failed = error; }
     finally { state.inFlight = null; }
     if (failed) throw failed;
-    if (!state.deleted && state.committed < state.dirty) await saveNow(id);
+    if (!state.deleted && state.committed < state.dirty) await saveNow(id, { force });
   }
 
   async function flushSaves(id) {
@@ -115,7 +132,7 @@ export function createSaveQueue({
     state.committed = state.dirty;
   }
 
-  return { stateFor, clearTimer, touch, saveNow, flushSaves, markClean, hasUnsaved, markDeleted };
+  return { stateFor, clearTimer, touch, saveNow, flushSaves, markClean, hasUnsaved, markDeleted, snapshotDirty, revertTouch };
 }
 
 /**
@@ -161,6 +178,16 @@ export function createUndoHistory(onAvailability = () => {}) {
     return true;
   }
 
+  function capture() {
+    return { undoSnapshot, editGroup };
+  }
+
+  function restoreCapture(captured) {
+    undoSnapshot = captured.undoSnapshot;
+    editGroup = captured.editGroup;
+    onAvailability(Boolean(undoSnapshot));
+  }
+
   return {
     get available() { return Boolean(undoSnapshot); },
     resetEditGroup,
@@ -168,5 +195,7 @@ export function createUndoHistory(onAvailability = () => {}) {
     remember,
     snapshotFor,
     restore,
+    capture,
+    restoreCapture,
   };
 }

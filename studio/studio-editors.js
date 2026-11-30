@@ -7,6 +7,7 @@ import {
 } from './studio-state.js';
 
 let pendingFocus = null;
+const fieldChecks = new WeakMap();
 export const focusField = id => { pendingFocus = id; };
 
 export function applyPendingFocus() {
@@ -61,7 +62,9 @@ export function editableField(ctx, label, value, apply, { textarea = false, help
     onblur: () => ctx.undo.resetEditGroup(),
   });
   check(value);
-  return el('label', { class: 'studio-field' }, el('span', {}, label), input, errorNode, help ? el('small', { class: 'field-help' }, help) : null);
+  const field = el('label', { class: 'studio-field' }, el('span', {}, label), input, errorNode, help ? el('small', { class: 'field-help' }, help) : null);
+  fieldChecks.set(field, check);
+  return field;
 }
 
 export function selectField(label, rows, value, onChange) {
@@ -78,8 +81,8 @@ export function showCasePreview(ctx, selected, initialImageId, initialComparison
   const pack = structuredClone(ctx.draft.pack);
   const files = ctx.draft.files;
   sanitiseForExport(pack);
-  function show(item, imageId = undefined, comparisonId = undefined) {
-    const notes = caseInterpretation(item, id => viewer.selectItem(id), { pack, onOpenCase: target => show(target) });
+  function show(item, imageId = undefined, comparisonId = undefined, depth = 0) {
+    const notes = caseInterpretation(item, id => viewer.selectItem(id), { pack, onOpenCase: target => show(target, undefined, undefined, depth + 1) });
     const viewer = imageViewer(null, item, {
       initialImageId: imageId,
       initialComparisonId: comparisonId,
@@ -90,8 +93,8 @@ export function showCasePreview(ctx, selected, initialImageId, initialComparison
     try {
       const dialog = modal(`Previzualizare Study · ${item.title}`,
         el('div', { class: 'reader-grid studio-study-preview' }, viewer.node, el('section', { class: 'reader-notes' }, notes.node)),
-        [button('Înapoi la editare', () => dialog.close(), 'button secondary')],
-        { className: 'studio-preview-dialog', onDispose: () => viewer.destroy() });
+        [button(depth > 0 ? 'Înapoi la previzualizare' : 'Înapoi la editare', () => dialog.close(), 'button secondary')],
+        { stacked: depth > 0, className: 'studio-preview-dialog', onDispose: () => viewer.destroy() });
     } catch (error) {
       viewer.destroy();
       throw error;
@@ -106,26 +109,46 @@ function diagnosisChapter(chapter, content, { open = true, onToggle = undefined 
 }
 
 function positiveDiagnosisField(ctx, item) {
-  const selectedId = item.diagnosisIds[0];
-  const diagnosis = ctx.draft.pack.diagnoses.find(row => row.id === selectedId);
+  const labels = (item.diagnosisIds || [])
+    .map(id => ctx.draft.pack.diagnoses.find(row => row.id === id)?.label)
+    .filter(Boolean);
   const choose = button([icon('search', 16),
-    el('span', { id: 'positive-diagnosis-value' }, diagnosis?.label || 'Alege un diagnostic'), icon('chevron-down', 14)],
+    el('span', { id: 'positive-diagnosis-value' }, labels.join('; ') || 'Alege un diagnostic'), icon('chevron-down', 14)],
   () => openPositiveDiagnosisPicker(ctx, item),
   'button secondary diagnosis-picker-trigger', { 'aria-haspopup': 'dialog', 'aria-labelledby': 'positive-diagnosis-label positive-diagnosis-value' });
   return el('div', { class: 'studio-field' }, el('span', { id: 'positive-diagnosis-label' }, 'Diagnosticul pozitiv'), choose);
 }
 
 function openPositiveDiagnosisPicker(ctx, item) {
-  const selectedId = item.diagnosisIds[0];
+  const initialIds = [...(item.diagnosisIds || [])];
+  const selectedIds = new Set(initialIds);
   const results = el('div', { class: 'diagnosis-picker-results', id: 'positive-diagnosis-results' });
   const search = /** @type {HTMLInputElement} */ (el('input', { type: 'search', autofocus: true, 'aria-controls': results.id, oninput: refreshResults }));
+  const buttons = new Map();
+  function syncButtons() {
+    for (const [id, list] of buttons) {
+      const active = selectedIds.has(id);
+      for (const btn of list) {
+        btn.setAttribute('aria-pressed', String(active));
+        btn.querySelector('svg')?.replaceWith(active ? icon('check', 16) : el('span'));
+      }
+    }
+  }
   function refreshResults() {
+    buttons.clear();
     const groups = diagnosisGroups(ctx.draft.pack, search.value);
     results.replaceChildren(...groups.map(group => diagnosisChapter(group,
       el('div', { class: 'diagnosis-chapter-content' }, ...group.items.map(diagnosis => {
-        const selected = diagnosis.id === selectedId;
-        return button([el('span', {}, diagnosis.label || 'Diagnostic fără denumire'), selected ? icon('check', 16) : null],
-          () => choose(diagnosis), 'button secondary diagnosis-picker-option', { 'aria-pressed': String(selected) });
+        const selected = selectedIds.has(diagnosis.id);
+        const btn = button([el('span', {}, diagnosis.label || 'Diagnostic fără denumire'), selected ? icon('check', 16) : el('span')],
+          () => {
+            if (selectedIds.has(diagnosis.id)) selectedIds.delete(diagnosis.id);
+            else selectedIds.add(diagnosis.id);
+            syncButtons();
+          }, 'button secondary diagnosis-picker-option', { 'aria-pressed': String(selected) });
+        if (!buttons.has(diagnosis.id)) buttons.set(diagnosis.id, []);
+        buttons.get(diagnosis.id).push(btn);
+        return btn;
       })))));
     if (!groups.length) {
       results.append(el('p', { class: 'studio-note', role: 'status' },
@@ -133,13 +156,19 @@ function openPositiveDiagnosisPicker(ctx, item) {
     }
     results.scrollTop = 0;
   }
-  function choose(diagnosis) {
+  function apply(nextIds) {
     dialog.close();
-    if (item !== ctx.currentCase() || diagnosis?.id === selectedId) return;
+    if (item !== ctx.currentCase()) return;
+    if (nextIds.length === initialIds.length && nextIds.every((id, index) => id === initialIds[index])) return;
     ctx.changeCase(current => {
-      current.diagnosisIds = diagnosis ? [diagnosis.id] : [];
+      current.diagnosisIds = nextIds;
       const section = current.sections.find(row => row.id === 'diagnosis');
-      if (diagnosis && !section.items.length) section.items.push({ id: uid('point'), text: diagnosis.label });
+      if (nextIds.length && !section.items.length) {
+        for (const id of nextIds) {
+          const diagnosis = ctx.draft.pack.diagnoses.find(row => row.id === id);
+          if (diagnosis) section.items.push({ id: uid('point'), text: diagnosis.label });
+        }
+      }
       if (caseNaming(ctx.editorPreferences).mode === 'diagnosis') renameCaseByDiagnosis(ctx.draft, ctx.editorPreferences, current);
     });
     ctx.render();
@@ -148,8 +177,9 @@ function openPositiveDiagnosisPicker(ctx, item) {
   refreshResults();
   const dialog = modal('Alege diagnosticul pozitiv', el('div', { class: 'diagnosis-picker' },
     el('label', { class: 'studio-field' }, el('span', {}, 'Caută după denumire sau cuvinte-cheie'), search), results), [
-    selectedId ? button('Elimină diagnosticul selectat', () => choose(null), 'button ghost') : null,
+    initialIds.length ? button('Elimină selecția', () => apply([]), 'button ghost') : null,
     button('Renunță', () => dialog.close(), 'button secondary'),
+    button('Confirmă', () => apply([...selectedIds])),
   ], { stacked: true });
   const title = dialog.querySelector('.modal-head h2');
   title.id = 'positive-diagnosis-picker-title';
@@ -172,7 +202,13 @@ export function renderCaseNotes(ctx, item, { observationControls, removeObservat
     if (pic && !ctx.caseView().comparisonId) pic.setAttribute('alt', `Radiografie: ${value}`);
   }, { controlId: `case-title:${item.id}`, maxlength: 200 }),
   selectField('Capitol', ctx.draft.pack.curriculum.chapters, item.chapterId, value => {
-    ctx.changeCase(c => { c.chapterId = value; });
+    ctx.changeCase(c => {
+      c.chapterId = value;
+      for (const id of c.diagnosisIds) {
+        const diagnosis = ctx.draft.pack.diagnoses.find(row => row.id === id);
+        if (diagnosis && !diagnosis.chapterIds.includes(value)) diagnosis.chapterIds.push(value);
+      }
+    });
     (ctx.editorPreferences.chapters ??= {})[value] = true;
     ctx.renderCaseList?.();
   }),
@@ -183,10 +219,11 @@ export function renderCaseNotes(ctx, item, { observationControls, removeObservat
     let section = item.sections.find(s => s.id === sectionId);
     if (!section) { section = { id: sectionId, label: labelText, items: [], status: 'missing' }; item.sections.push(section); }
     const group = el('section', { class: 'studio-form-section' }, el('h2', {}, labelText));
-    for (const entry of section.items) {
+    for (const [entryIndex, entry] of section.items.entries()) {
       const input = el('textarea', {
         value: entry.text,
         maxlength: 20000,
+        'data-field-id': entry.id,
         'aria-label': labelText,
         oninput: event => {
           ctx.undo.snapshotFor(`note:${entry.id}`, ctx.draft);
@@ -219,11 +256,13 @@ export function renderCaseNotes(ctx, item, { observationControls, removeObservat
           button(icon('close', 13), () => {
             const linkedCount = (item.annotations || []).filter(row => row.itemId === entry.id).length;
             const performDelete = () => {
+              const fallback = section.items[entryIndex + 1]?.id || section.items[entryIndex - 1]?.id || `add-note:${sectionId}`;
               ctx.changeCase(c => {
                 section.items = section.items.filter(p => p.id !== entry.id);
                 c.annotations = c.annotations.filter(row => row.itemId !== entry.id);
               });
               removeObservation(entry.id);
+              focusField(fallback);
               ctx.render();
             };
             if (!linkedCount) { performDelete(); return; }
@@ -241,9 +280,11 @@ export function renderCaseNotes(ctx, item, { observationControls, removeObservat
           }))));
     }
     group.append(button([icon('plus', 13), 'Adaugă notiță'], () => {
-      ctx.changeCase(() => section.items.push({ id: uid('point'), text: '' }));
+      const added = { id: uid('point'), text: '' };
+      ctx.changeCase(() => section.items.push(added));
+      focusField(added.id);
       ctx.render();
-    }, 'button ghost'));
+    }, 'button ghost', { 'data-field-id': `add-note:${sectionId}` }));
     if (section.items.length > 1) {
       observationReorder(group, (from, to) => {
         ctx.changeCase(() => {
@@ -492,7 +533,12 @@ export function renderCatalogue(ctx, work) {
       for (const diagnosis of group.items) {
         const nameField = editableField(ctx, 'Denumire completă', diagnosis.label, value => {
           diagnosis.label = value;
-          for (const other of inputsByDiagnosis.get(diagnosis.id) || []) if (other !== input) other.value = value;
+          for (const other of inputsByDiagnosis.get(diagnosis.id) || []) {
+            if (other.input !== input) {
+              other.input.value = value;
+              other.syncCheck?.(value);
+            }
+          }
         }, {
           controlId: diagnosis.id,
           maxlength: 400,
@@ -506,25 +552,25 @@ export function renderCatalogue(ctx, work) {
         });
         const input = /** @type {HTMLInputElement} */ (nameField.querySelector('input'));
         if (!inputsByDiagnosis.has(diagnosis.id)) inputsByDiagnosis.set(diagnosis.id, []);
-        inputsByDiagnosis.get(diagnosis.id).push(input);
+        inputsByDiagnosis.get(diagnosis.id).push({ input, syncCheck: fieldChecks.get(nameField) });
         input.addEventListener('change', () => {
           pendingReorder.add(diagnosis.id);
           scheduleReorder();
         });
         const row = el('section', { class: 'studio-catalogue-row' }, nameField,
           el('div', { class: 'studio-checks studio-catalogue-tools' }, ...chapters.map(c => {
-            const chapterIds = diagnosis.chapterIds ?? [];
             const checkbox = /** @type {HTMLInputElement} */ (el('input', {
               type: 'checkbox',
-              checked: chapterIds.includes(c.id),
+              checked: (diagnosis.chapterIds ?? []).includes(c.id),
               onchange: () => {
+                const chapterIds = diagnosis.chapterIds ?? [];
                 if (!checkbox.checked && chapterIds.length <= 1) {
                   checkbox.checked = true;
                   toast('Diagnosticul are nevoie de cel puțin un capitol.', true);
                   return;
                 }
                 ctx.remember();
-                diagnosis.chapterIds = checkbox.checked ? [...chapterIds, c.id] : chapterIds.filter(id => id !== c.id);
+                diagnosis.chapterIds = checkbox.checked ? [...new Set([...chapterIds, c.id])] : chapterIds.filter(id => id !== c.id);
                 ctx.changed();
                 ctx.render();
               },
@@ -569,7 +615,8 @@ export function renderCurriculum(ctx, work) {
   const chapters = el('section', { class: 'studio-form-section' }, el('h2', {}, 'Capitole'));
   for (const chapter of pack.curriculum.chapters) {
     chapters.append(el('div', { class: 'studio-entity-row' },
-      editableField(ctx, 'Titlul capitolului', chapter.label, value => { chapter.label = value; syncChapterLabel(chapter.id, value); }, { controlId: chapter.id, maxlength: 120 }),
+      editableField(ctx, 'Titlul capitolului', chapter.label, value => { chapter.label = value; syncChapterLabel(chapter.id, value); },
+        { controlId: chapter.id, maxlength: 120, validate: value => value.trim() ? '' : 'Titlul capitolului este obligatoriu.' }),
       button(icon('trash', 16), () => ctx.actions.deleteChapter(chapter), 'icon-button studio-danger-icon',
         { 'aria-label': `Șterge capitolul ${chapter.label || ''}`, title: 'Șterge capitolul' })));
   }
@@ -577,7 +624,11 @@ export function renderCurriculum(ctx, work) {
     ctx.remember();
     const chapter = { id: uid('chapter'), label: '' };
     pack.curriculum.chapters.push(chapter);
-    pack.curriculum.scopes?.[0]?.chapterIds.push(chapter.id);
+    for (const scope of pack.curriculum.scopes || []) {
+      if (scope.id === 'all' || normalise(scope.label) === 'toata materia') {
+        scope.chapterIds = [...new Set([...scope.chapterIds, chapter.id])];
+      }
+    }
     focusField(chapter.id);
     ctx.changed();
     ctx.render();
@@ -588,7 +639,8 @@ export function renderCurriculum(ctx, work) {
   for (const scope of pack.curriculum.scopes || []) {
     form.append(el('section', { class: 'studio-scope' },
       el('div', { class: 'studio-entity-row' },
-        editableField(ctx, 'Numele evaluării', scope.label, value => { scope.label = value; }, { controlId: scope.id, maxlength: 160 }),
+        editableField(ctx, 'Numele evaluării', scope.label, value => { scope.label = value; },
+          { controlId: scope.id, maxlength: 160, validate: value => value.trim() ? '' : 'Numele evaluării este obligatoriu.' }),
         button(icon('trash', 16), () => ctx.actions.deleteScope(scope), 'icon-button studio-danger-icon',
           { 'aria-label': `Șterge domeniul ${scope.label || ''}`, title: 'Șterge domeniul' })),
       el('div', { class: 'studio-checks' }, ...pack.curriculum.chapters.map(c => {

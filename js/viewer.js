@@ -8,9 +8,11 @@ export function radiographTools(stage, { canZoom, zoom, onMarksChange, buttonCla
   const marksButton = button([icon('eye', 17), 'Repere'], () => onMarksChange(!visible), buttonClass, { 'aria-pressed': 'false' });
   stage.addEventListener('wheel', event => {
     if (!event.deltaY || !canZoom()) return;
-    event.preventDefault();
     const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1);
-    zoom(Math.min(1.25, Math.max(.8, Math.exp(-delta * .0015))), event);
+    // Only consume the wheel when the zoom actually changes. At 100% a downward
+    // wheel used to preventDefault with no effect, trapping the whole page.
+    if (zoom(Math.min(1.25, Math.max(.8, Math.exp(-delta * .0015))), event) === false) return;
+    event.preventDefault();
   }, { passive: false });
   return {
     marksButton,
@@ -61,6 +63,21 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     labelWidth=appliedWidth;labelHeight=appliedHeight;
     placeAnnotationLabels(marks,appliedWidth,appliedHeight,{neutral:Boolean(exercise)});
   }
+  // The SVG spans a 1000-unit viewBox stretched over the image box, so a fixed
+  // radius shrinks to unreadable digits in the compact comparison panels. Scale
+  // the badge until its on-screen size is roughly constant.
+  function syncBadgeScale(){
+    const scale=Math.max(.75,Math.min(5,appliedWidth ? 625/appliedWidth : 1));
+    for(const circle of overlay.querySelectorAll('.annotation-number')){
+      const text=/** @type {SVGTextElement | null} */ (circle.nextElementSibling);
+      const label=text?.textContent||'';
+      circle.setAttribute('r',String(Math.max(24,Math.ceil(label.length*7.5+5))*scale));
+      if(text){
+        text.style.fontSize=`${25*scale}px`;
+        text.setAttribute('dy',String(8*(scale-1)));
+      }
+    }
+  }
   function stageFocus(){
     const box=stage.getBoundingClientRect(),area=canvas.getBoundingClientRect();
     if(!area.width || !area.height)return {x:.5,y:.5};
@@ -82,6 +99,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
       stage.scrollTop=focus.y*height-boxHeight/2;
     }
     stage.classList.toggle('pannable',overflowing());
+    syncBadgeScale();
   }
   function setZoom(value){
     // Full precision internally; only the percentage label is rounded.
@@ -93,14 +111,15 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     // Keep the unrounded factor: many small wheel events must accumulate
     // instead of being rounded away at every step.
     const next=Math.max(1,Math.min(3,zoom*factor));
-    if(Math.abs(next-zoom)<1e-6)return;
+    if(Math.abs(next-zoom)<1e-6)return false;
     const before=canvas.getBoundingClientRect();
-    if(!before.width || !before.height){zoom=next;applySize();return;}
+    if(!before.width || !before.height){zoom=next;applySize();return true;}
     const anchor={x:(clientX-before.left)/before.width,y:(clientY-before.top)/before.height};
     zoom=next;zoomLabel.textContent=`${Math.round(zoom*100)}%`;applySize();
     const after=canvas.getBoundingClientRect();
     stage.scrollLeft+=anchor.x*after.width+after.left-clientX;
     stage.scrollTop+=anchor.y*after.height+after.top-clientY;
+    return true;
   }
   function resetView(){
     zoom=1;zoomLabel.textContent='100%';applySize();stage.scrollTo(0,0);
@@ -120,6 +139,11 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     onModeChange(value);
   }
 
+  function releaseCapture(event){
+    if(pan && event && event.pointerId===pan.id){
+      pan=null;stage.classList.remove('panning');
+    }
+  }
   function endPan(event){
     if(event){
       pointers.delete(event.pointerId);
@@ -175,7 +199,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
   });
   stage.addEventListener('pointerup',endPan);
   stage.addEventListener('pointercancel',endPan);
-  stage.addEventListener('lostpointercapture',endPan);
+  stage.addEventListener('lostpointercapture',releaseCapture);
   canvas.addEventListener('dragstart',event=>event.preventDefault());
 
   const handleResize=()=>{if(!disposed)applySize(true);};
@@ -314,6 +338,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     }
     refresh();
     layoutLabels();
+    syncBadgeScale();
   }
   function showLinkedImage(matches){
     if(marks.some(({row})=>matches(row)))return;
@@ -339,13 +364,16 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
   }
   async function load(path){
     const current=++loadId;
+    naturalWidth=0;naturalHeight=0;appliedWidth=0;appliedHeight=0;
+    if(url){URL.revokeObjectURL(url);url=null;}
+    picture.removeAttribute('src');
     loading.textContent='Se încarcă imaginea.';
     loading.hidden=false;
     try{
       const blob=await loadAsset(path);
       if(disposed || current!==loadId)return;
       if(!blob)throw new Error('Imaginea lipsește. Reimportă pachetul original.');
-      if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
+      url=URL.createObjectURL(blob);
       picture.onload=()=>{
         if(disposed || current!==loadId)return;
         loading.hidden=true;
@@ -358,7 +386,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
         loading.textContent='Imaginea nu poate fi afișată. Reimportă pachetul.';
       };
       picture.src=url;
-    }catch(error){if(!disposed && current===loadId)loading.textContent=error.message;}
+    }catch(error){if(!disposed && current===loadId){loading.hidden=false;loading.textContent=error.message;}}
   }
   syncMode();
   const initialComparison=caseData.images.find(row=>row.id===initialImageId && row.role==='comparison');

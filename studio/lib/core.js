@@ -65,8 +65,14 @@ export function questionSignature(question) {
     return question.signature || JSON.stringify(['structured',question.caseId,question.steps]);
   if(question.kind==='written')
     return JSON.stringify(['written',question.caseId,question.sectionId,question.prompt,question.rubric]);
-  if(question.kind==='interpretation')
-    return JSON.stringify(['interpretation',question.sectionId,question.prompt,[...question.itemIds].sort()]);
+  if(question.kind==='interpretation'){
+    const itemIds=[...question.itemIds].sort();
+    const signature=JSON.stringify(['interpretation',question.sectionId,question.prompt,itemIds,...(question.noteDigest?[question.noteDigest]:[])]);
+    // Keep existing progress byte-identical for normal cases, but never let a
+    // pathological case produce a signature the backup validator must reject.
+    if(signature.length<=19000)return signature;
+    return JSON.stringify(['interpretation',question.sectionId,question.prompt,contentDigest(JSON.stringify(itemIds)),itemIds.length,...(question.noteDigest?[question.noteDigest]:[])]);
+  }
   if(question.kind==='regions')
     return JSON.stringify(['regions',question.sectionId,question.prompt,
       [...question.regions].sort((a,b)=>a.annotationId.localeCompare(b.annotationId)).map(row=>[row.annotationId,row.itemId])]);
@@ -77,7 +83,17 @@ export function questionSignature(question) {
   return JSON.stringify([question.kind,question.sectionId,question.prompt,[...question.correctOptionIds].sort(),
     (question.options || []).map(row=>[row.id,row.label]).sort((a,b)=>a[0].localeCompare(b[0]))]);
 }
-export function matchingProgress(record,question) {return record?.signature===questionSignature(question)?record:null;}
+function legacyInterpretationSignature(question){
+  return JSON.stringify(['interpretation',question.sectionId,question.prompt,[...question.itemIds].sort()]);
+}
+export function matchingProgress(record,question) {
+  if(!record)return null;
+  if(record.signature===questionSignature(question))return record;
+  // Records written before noteDigest existed carry the old signature. Accept
+  // them once; the next assessment rewrites the record with the digest.
+  if(question.kind==='interpretation' && record.signature===legacyInterpretationSignature(question))return record;
+  return null;
+}
 
 export function gradeAnswer(selectedIds, correctIds) {
   const selected = [...new Set(selectedIds)].sort();
@@ -163,8 +179,10 @@ export function diagnosisRank(cases, item) {
 }
 
 export function caseLabel(pack, item) {
-  const diagnosis = pack.diagnoses.find(row => row.id === item.diagnosisIds[0]);
-  return diagnosis ? `${item.title} · ${diagnosis.label}` : item.title;
+  const labels = (item.diagnosisIds || [])
+    .map(id => pack.diagnoses.find(row => row.id === id)?.label)
+    .filter(Boolean);
+  return labels.length ? `${item.title} · ${labels.join('; ')}` : item.title;
 }
 
 export function caseSearchText(pack, item, diagnosisIndex = null) {

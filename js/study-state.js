@@ -7,10 +7,55 @@ import { createPackJobController } from './pack-job.js';
 
 export const SESSION_VERSION = 2;
 
+// A session is hand-editable and survives across app versions, so boot must not
+// assume its shape. Returning a reason also keeps the check testable.
+export function sessionProblem(session) {
+  if (!session || typeof session !== 'object') return 'missing';
+  if (session.version !== SESSION_VERSION) return 'version';
+  if (typeof session.packId !== 'string' || typeof session.revision !== 'string') return 'identity';
+  if (session.mode !== 'review' && session.mode !== 'exam') return 'mode';
+  if (!Array.isArray(session.questions) || !session.questions.length) return 'questions';
+  if (!session.questions.every(q => q && typeof q.id === 'string' && typeof q.caseId === 'string' && typeof q.kind === 'string')) return 'question';
+  if (!Array.isArray(session.answers)) return 'answers';
+  if (!Number.isInteger(session.index) || session.index < 0 || session.index >= session.questions.length) return 'index';
+  if (typeof session.finished !== 'boolean') return 'finished';
+  return null;
+}
+
+export function sameSessionContent(a, b) {
+  if (!a || !b) return a === b;
+  if (a.index !== b.index || a.questions.length !== b.questions.length) return false;
+  return a.questions.every((q, index) => {
+    const other = b.questions[index];
+    return q.id === other.id && q.caseId === other.caseId && q.kind === other.kind &&
+      q.noteDigest === other.noteDigest &&
+      JSON.stringify(q.referenceNotes ?? null) === JSON.stringify(other.referenceNotes ?? null);
+  });
+}
+
+// Drop only the questions whose case no longer exists, preserving the answers
+// and the current position for the questions that survive.
+export function reconcileSession(session, questions) {
+  if (!session) return null;
+  const byKey = new Map(questions.map(q => [`${q.kind}|${q.caseId}|${q.id}`, q]));
+  const kept = [], answers = [];
+  let index = 0;
+  session.questions.forEach((q, original) => {
+    const match = byKey.get(`${q.kind}|${q.caseId}|${q.id}`);
+    if (!match) return;
+    if (original < session.index) index++;
+    kept.push({ ...q, ...(match.referenceNotes ? { referenceNotes: match.referenceNotes } : {}),
+      ...(match.noteDigest ? { noteDigest: match.noteDigest } : {}) });
+    answers.push(session.answers[original] ?? null);
+  });
+  if (!kept.length) return null;
+  return { ...session, questions: kept, answers, index: Math.min(index, kept.length - 1) };
+}
+
 export const DUE_LABEL = 'De repetat acum';
 export const DUE_INFO = {
   title: 'Ce înseamnă „De repetat acum”',
-  text: 'Exerciții (Diagnostic/Interpretare completă) deja făcute care ar trebui repetate pentru a nu uita materia. Timpul după care un exercițiu ar trebui repetat depinde dacă răspunsul tău la ultima evaluare a fost greșit - 10 min - sau corect (și câte rezolvări corecte ai pentru acel exercițiu la evaluări consecutive): una = 1 zi, două = 3 zile, apoi se dublează (6, 12, 24, 48), până la 90 de zile.',
+  text: 'Exerciții (Diagnostic / Interpretare completă) deja făcute care ar trebui repetate pentru a nu uita materia. La Diagnostic contează dacă ai ales «Corect» sau «De revăzut»; la Interpretare completă, cazul intră la «De revăzut» dacă media notelor tale este sub pragul ales de tine. Un rezultat «De revăzut» revine în 10 minute și resetează seria; un rezultat reușit crește intervalul: una = 1 zi, două = 3 zile, apoi se dublează (6, 12, 24, 48), până la 90 de zile.',
 };
 export const VERIFIED_INFO = {
   title: 'Ce înseamnă „cazuri de verificat”',
@@ -19,7 +64,7 @@ export const VERIFIED_INFO = {
 
 export const METHOD_COPY = Object.freeze({
   catalogue: 'Scrii diagnosticul și îl verifici comparându-l cu răspunsul de referință.',
-  interpretation: 'Interpretezi radiografia și îți dai o notă de la 0 la 10 pentru fiecare punct din explicație.',
+  interpretation: 'Interpretezi radiografia, îți dai o notă de la 0 la 10 pentru fiecare punct și alegi pragul de promovare.',
 });
 export const STUDY_METHODS = Object.keys(METHOD_COPY);
 
@@ -43,6 +88,7 @@ export function createStudyState() {
     onlyBookmarks: false,
     updateChecking: false,
     viewerMode: 'fit',
+    interpretationTarget: 8,
   };
 }
 
@@ -158,8 +204,14 @@ export function jobDialog(title, message) {
   };
 }
 
-export function createPackJobs() {
-  return createPackJobController({ createDialog: jobDialog });
+export function activeSelectionAfterInstall(previous, activeId, courseId) {
+  // Updating the course keeps the current selection. A first install selects the
+  // course only when the student has no active pack of their own.
+  return previous || activeId ? null : courseId;
+}
+
+export function createPackJobs(options = {}) {
+  return createPackJobController({ createDialog: jobDialog, ...options });
 }
 
 export async function syncSession(state) {

@@ -80,7 +80,13 @@ export async function loadDraft(db,id){
   return record;
 }
 
-export function writeDraft(db,record,files,previousFiles,select=true){
+const draftConflict = message => {
+  const error = /** @type {Error & {code: string}} */ (new Error(message));
+  error.code = 'DRAFT_CONFLICT';
+  return error;
+};
+
+export function writeDraft(db,record,files,previousFiles,select=true,{force=false}={}){
   // Snapshot synchronously, before waiting for an earlier IDB transaction.
   const {id,source,updatedAt}=record;
   const token=crypto.randomUUID();
@@ -89,12 +95,12 @@ export function writeDraft(db,record,files,previousFiles,select=true){
     // Summaries are small even on an old device. Reading metadata via drafts.get
     // for every keystroke would clone legacy image bodies before migration.
     const current=await requestValue(tx.objectStore('summaries').get(id));
-    if((current?.storageToken ?? null)!==(record.storageToken ?? null))
-      throw new Error('Schița a fost modificată în altă fereastră. Redeschide proiectul.');
-    if(!current){
+    if(!force && (current?.storageToken ?? null)!==(record.storageToken ?? null))
+      throw draftConflict('Schița a fost modificată în altă fereastră. Redeschide proiectul.');
+    if(!force && !current){
       const exists=await requestValue(tx.objectStore('drafts').getKey(id));
       if((exists!==undefined)!==Boolean(record.legacy))
-        throw new Error('Schița locală s-a schimbat. Redeschide proiectul.');
+        throw draftConflict('Schița locală s-a schimbat. Redeschide proiectul.');
     }
     const assets=tx.objectStore('assets');
     for(const [path,blob] of files)if(previousFiles.get(path)!==blob)assets.put({draftId:id,path,blob});

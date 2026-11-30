@@ -43,8 +43,30 @@ export function icon(name,size=20){
   for(const d of paths[name] || paths.info){const p=document.createElementNS(node.namespaceURI,'path');p.setAttribute('d',d);node.append(p);}return node;
 }
 let toastTimer;
-export function toast(message,error=false){const target=document.getElementById('notice');target.textContent=message;target.className=`toast visible ${error?'error':''}`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>target.classList.remove('visible'),5500);}
+export function toast(message,error=false){
+  const target=document.getElementById('notice');
+  if(!target)return;
+  target.textContent=message;
+  target.classList.remove('error','visible');
+  target.classList.add('toast','visible');
+  if(error)target.classList.add('error');
+  // Popovers live in the top layer, above any open modal dialog. Without this,
+  // errors raised inside a confirmation dialog were painted behind its backdrop.
+  if(typeof target.showPopover==='function'){
+    try{if(!target.matches(':popover-open'))target.showPopover();}catch{}
+  }
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{
+    target.classList.remove('visible');
+    try{if(target.matches(':popover-open'))target.hidePopover();}catch{}
+  },5500);
+}
 const modalCleanup=new WeakMap();
+export function closeDialogs(){
+  for(const dialog of document.querySelectorAll('dialog[open]')){
+    try{/** @type {HTMLDialogElement} */ (dialog).close();}catch{}
+  }
+}
 export function modal(title,body,actions=[],{stacked=false,className='',onDispose=undefined}={}){
   const dialog=/** @type {HTMLDialogElement} */ (stacked?el('dialog'):document.getElementById('modal'));
   modalCleanup.get(dialog)?.();
@@ -64,48 +86,4 @@ export function modal(title,body,actions=[],{stacked=false,className='',onDispos
   dialog.addEventListener('close',closed);
   modalCleanup.set(dialog,dispose);
   return dialog;
-}
-
-export function observationFieldControls(fields, values, setValue, { scoreableOnly = false } = {}) {
-  return fields.flatMap(field => {
-    const groups = observationFieldControls(field.groups || [], values, setValue, { scoreableOnly });
-    const control = scoreableOnly && field.scoreable === false
-      ? null
-      : observationFieldControl(field, values, setValue, groups.length ? 'Variante directe' : field.label);
-    if (!groups.length) return control ? [control] : [];
-    return [el('fieldset', { class: 'observation-answer-group' },
-      el('legend', {}, field.label), control, ...groups)];
-  });
-}
-
-function observationFieldControl(field, values, setValue, label) {
-  const value = values[field.id];
-  const options = field.options || [];
-  if (field.kind === 'measurementMm') {
-    const input = el('input', { class: 'select', type: 'number', min: '0.1', max: '2000', step: '0.1', value: value ?? '',
-      oninput: event => {
-        const number = Math.round(Number(event.target.value) * 10) / 10;
-        setValue(field.id, number > 0 && number <= 2000 ? number : undefined);
-      },
-    });
-    return el('label', { class: 'observation-answer-field' }, el('span', {}, `${label} (mm)`), input);
-  }
-  if (!options.length) return null;
-  const selectedIds = Array.isArray(value) ? value : [];
-  if (field.kind === 'single') {
-    const select = el('select', { class: 'select', onchange: event => setValue(field.id, event.target.value ? [event.target.value] : undefined) },
-      el('option', { value: '' }, 'Necompletat'),
-      ...options.map(option => el('option', { value: option.id, selected: selectedIds[0] === option.id }, option.label)));
-    return el('label', { class: 'observation-answer-field' }, el('span', {}, label), select);
-  }
-  const checks = options.map(option => el('label', {},
-    el('input', { type: 'checkbox', checked: selectedIds.includes(option.id), onchange: event => {
-      const current = values[field.id];
-      const selected = new Set(Array.isArray(current) ? current : []);
-      if (event.target.checked) selected.add(option.id);
-      else selected.delete(option.id);
-      setValue(field.id, selected.size ? [...selected] : undefined);
-    }}), option.label));
-  return el('fieldset', { class: 'observation-answer-field' },
-    el('legend', {}, label), el('div', { class: 'structured-checks' }, ...checks));
 }

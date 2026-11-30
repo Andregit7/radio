@@ -64,15 +64,26 @@ export function projectFromRecord(record) {
 }
 
 export function sanitiseForExport(pack) {
+  const referencedComparisons = new Set();
+  for (const item of pack.cases) {
+    const validTargets = new Map(pack.cases.map(row => [row.id, new Set(row.images.map(image => image.id))]));
+    for (const row of item.comparisons || []) {
+      if (validTargets.get(row.caseId)?.has(row.imageId)) referencedComparisons.add(`${row.caseId}|${row.imageId}`);
+    }
+  }
+  for (const item of pack.cases) {
+    item.images = item.images.filter(image => image.role !== 'comparison' || referencedComparisons.has(`${item.id}|${image.id}`));
+  }
   const caseIndex = new Map(pack.cases.map(row => [row.id, new Set(row.images.map(image => image.id))]));
   for (const item of pack.cases) {
-    const referenced = new Set((item.annotations || []).map(row => row.itemId));
+    const validImages = caseIndex.get(item.id);
+    const referenced = new Set((item.annotations || []).filter(row => validImages.has(row.imageId)).map(row => row.itemId));
     for (const section of item.sections) {
       section.items = section.items.filter(row => row.text.trim() || referenced.has(row.id));
       section.status = section.items.length ? 'present' : 'missing';
     }
     const itemIds = new Set(item.sections.flatMap(section => section.items.map(row => row.id)));
-    item.annotations = (item.annotations || []).filter(row => itemIds.has(row.itemId));
+    item.annotations = (item.annotations || []).filter(row => validImages.has(row.imageId) && itemIds.has(row.itemId));
     const comparisons = (item.comparisons || []).filter(row => caseIndex.get(row.caseId)?.has(row.imageId));
     if (pack.version === 2 || comparisons.length) item.comparisons = comparisons;
     else delete item.comparisons;
@@ -149,7 +160,7 @@ export function diagnosisGroups(pack, query = '') {
   return groups;
 }
 
-export function confirmDestructive({ key, title, message, label, iconName = 'trash' }) {
+export function confirmDestructive({ key, title, message, label, iconName = 'trash', stacked = false }) {
   return new Promise(resolve => {
     let skip = false;
     try { skip = localStorage.getItem(key) === 'off'; } catch {}
@@ -172,7 +183,7 @@ export function confirmDestructive({ key, title, message, label, iconName = 'tra
           try { localStorage.setItem(key, box.checked ? 'off' : 'on'); } catch {}
           dialog.close();
         }, `button ${iconName === 'trash' ? 'danger' : 'secondary'}`),
-      ], { onDispose: () => finish(answer) });
+      ], { stacked, onDispose: () => finish(answer) });
     dialog.addEventListener('close', () => finish(answer), { once: true });
   });
 }
@@ -196,12 +207,14 @@ export async function officialSummary(db) {
   return legacy;
 }
 
-export async function checkCoursePack(db, getOfficialPack, setOfficialPack) {
+export async function checkCoursePack(db, getOfficialPack, setOfficialPack, { installIfMissing = true } = {}) {
   const base = defaultPackBaseUrl(location.href);
   const [manifest, installed] = await Promise.all([fetchDefaultPackManifest(base), officialSummary(db)]);
   setOfficialPack(installed);
   if (!manifest) return 'Pachetul de curs nu este disponibil pentru descărcare.';
-  if (!defaultPackAction(manifest, getOfficialPack())) return 'Pachetul de curs este la zi.';
+  const needed = defaultPackAction(manifest, getOfficialPack());
+  if (!needed) return 'Pachetul de curs este la zi.';
+  if (needed === 'install' && !installIfMissing) return `Pachetul de curs (${manifest.revision}) este disponibil pentru descărcare.`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 120000);
   let file;

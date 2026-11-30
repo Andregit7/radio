@@ -14,6 +14,13 @@ import {
 
 export function createStudioActions(ctx) {
   const db = () => ctx.ensureDb();
+  let busy = false;
+  async function exclusive(fn) {
+    if (busy) { toast('Așteaptă finalizarea operației curente.'); return undefined; }
+    busy = true;
+    try { return await fn(); }
+    finally { busy = false; }
+  }
 
   async function commitMutation(mutate) {
     const draft = ctx.draft;
@@ -23,6 +30,9 @@ export function createStudioActions(ctx) {
       files: new Map(draft.files),
       caseId: ctx.caseId,
       tab: ctx.tab,
+      view: ctx.caseId && ctx.caseViews.has(ctx.caseId) ? structuredClone(ctx.caseViews.get(ctx.caseId)) : null,
+      undo: ctx.undo.capture(),
+      dirty: ctx.saveQueue.snapshotDirty(draft.id),
     };
     ctx.remember();
     mutate();
@@ -34,6 +44,9 @@ export function createStudioActions(ctx) {
       draft.files = backup.files;
       ctx.caseId = backup.caseId;
       ctx.tab = backup.tab;
+      if (backup.caseId && backup.view) ctx.caseViews.set(backup.caseId, backup.view);
+      ctx.undo.restoreCapture(backup.undo);
+      ctx.saveQueue.revertTouch(draft.id, backup.dirty);
       ctx.render();
       throw error;
     }
@@ -249,6 +262,7 @@ export function createStudioActions(ctx) {
       title: 'Șterge pachetul',
       label: 'Șterge pachetul',
       message: `Ștergi pachetul „${entry.title || 'fără titlu'}”? Se elimină schița locală, cu cazurile, imaginile și notițele ei. Exportă-l mai întâi dacă vrei să îl păstrezi.`,
+      stacked: Boolean(pickerDialog),
     })) return;
     const isActive = ctx.draft?.id === entry.id;
     ctx.saveQueue.clearTimer(entry.id);
@@ -401,7 +415,7 @@ export function createStudioActions(ctx) {
       ctx.status('Salvat local');
       chooseBackupPack(entries.map(entry => ({
         entry, title: backupPackTitle(entry), official: entry.id === coursePackId(entry.packId),
-      })), act(openBackupPack));
+      })), act(entry => exclusive(() => openBackupPack(entry))));
     } catch (error) {
       ctx.status('Importul nu a reușit.');
       throw error;
@@ -409,23 +423,23 @@ export function createStudioActions(ctx) {
   }
 
   async function exportDraft() {
-    if (!ctx.draft && ctx.selectedDraftId) {
+    let target = ctx.draft;
+    if (!target && ctx.selectedDraftId) {
       const record = await loadDraft(await db(), ctx.selectedDraftId);
       requireThat(record, 'Schița nu mai este disponibilă.');
-      ctx.draft = projectFromRecord(record);
-      ctx.projects.set(record.id, ctx.draft);
+      target = projectFromRecord(record);
     }
-    requireThat(ctx.draft, 'Nu există un pachet deschis.');
-    await ctx.saveQueue.flushSaves(ctx.draft.id);
-    const safeName = ctx.draft.pack.id.replace(/[:/\\]/g, '-');
-    if (ctx.draft.conversionError) {
-      const files = [{ name: 'pack.json', data: JSON.stringify(ctx.draft.pack, null, 2) }];
-      for (const [path, blob] of ctx.draft.files) files.push({ name: path, data: blob });
+    requireThat(target, 'Nu există un pachet deschis.');
+    if (ctx.draft === target) await ctx.saveQueue.flushSaves(target.id);
+    const safeName = target.pack.id.replace(/[:/\\]/g, '-');
+    if (target.conversionError) {
+      const files = [{ name: 'pack.json', data: JSON.stringify(target.pack, null, 2) }];
+      for (const [path, blob] of target.files) files.push({ name: path, data: blob });
       ctx.status('Se exportă originalul…');
       try {
         const result = await archiveJob('write', { files }, p => ctx.status(`Se exportă originalul (${Math.round(p * 100)}%)…`));
         const url = URL.createObjectURL(result.blob);
-        const a = el('a', { href: url, download: `${safeName}-${ctx.draft.pack.revision}-original.study.zip` });
+        const a = el('a', { href: url, download: `${safeName}-${target.pack.revision}-original.study.zip` });
         document.body.append(a);
         a.click();
         a.remove();
@@ -438,8 +452,8 @@ export function createStudioActions(ctx) {
       }
       return;
     }
-    const packSnapshot = structuredClone(ctx.draft.pack);
-    const assets = ctx.draft.files;
+    const packSnapshot = structuredClone(target.pack);
+    const assets = target.files;
     sanitiseForExport(packSnapshot);
     const { pack } = validatePack(packSnapshot);
     const used = new Set(pack.cases.flatMap(item => item.images.map(image => image.path)));
@@ -482,8 +496,15 @@ export function createStudioActions(ctx) {
   }
 
   return {
-    newPack, openDraft, copyCoursePack, renameAllCases,
-    deleteCase, deleteChapter, deleteScope, deleteDiagnosis, deleteImage, deleteDraft,
-    addImage, addCaseImage, importDraft, exportDraft,
+    newPack: () => exclusive(newPack),
+    openDraft: id => exclusive(() => openDraft(id)),
+    copyCoursePack: () => exclusive(copyCoursePack),
+    renameAllCases,
+    deleteCase, deleteChapter, deleteScope, deleteDiagnosis, deleteImage,
+    deleteDraft: (entry, pickerDialog) => exclusive(() => deleteDraft(entry, pickerDialog)),
+    addImage: (file, chapterId) => exclusive(() => addImage(file, chapterId)),
+    addCaseImage: (file, upload) => exclusive(() => addCaseImage(file, upload)),
+    importDraft: file => exclusive(() => importDraft(file)),
+    exportDraft: () => exclusive(exportDraft),
   };
 }

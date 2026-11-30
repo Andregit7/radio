@@ -42,7 +42,7 @@ function validGeometry(row, box) {
   if (row.shape === 'ellipse') return row.rx * box.width >= 2 && row.ry * box.height >= 2;
   if (row.shape === 'rect') return row.width * box.width >= 4 && row.height * box.height >= 4;
   if (row.shape === 'arrow') return Math.hypot((row.x2 - row.x1) * box.width, (row.y2 - row.y1) * box.height) >= 5;
-  if (row.shape === 'polyline') return row.points.length >= 2;
+  if (row.shape === 'polyline') return row.points.length >= 2 && row.points.some(([x, y]) => x !== row.points[0][0] || y !== row.points[0][1]);
   const [first, second] = row.points;
   return Boolean(second && row.points.some((point, index) => index > 1 &&
     Math.abs((second[0] - first[0]) * (point[1] - first[1]) - (second[1] - first[1]) * (point[0] - first[0])) > 1e-9));
@@ -959,9 +959,23 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
         button(icon('close', 14), () => {
           remember();
           item.comparisons = item.comparisons.filter(candidate => candidate.id !== row.id);
+          if (row.caseId === item.id) {
+            const targetImage = item.images.find(image => image.id === row.imageId && image.role === 'comparison');
+            const stillReferenced = targetImage && pack.cases.some(c =>
+              (c.comparisons || []).some(cmp => cmp.caseId === item.id && cmp.imageId === targetImage.id));
+            if (targetImage && !stillReferenced) {
+              item.images = item.images.filter(image => image.id !== targetImage.id);
+              item.annotations = (item.annotations || []).filter(mark => mark.imageId !== targetImage.id);
+              if (state.imageId === targetImage.id) {
+                state.imageId = (item.images.find(image => image.role !== 'comparison') || item.images[0]).id;
+              }
+              const pathUsed = pack.cases.some(c => c.images.some(image => image.path === targetImage.path));
+              if (!pathUsed) files.delete(targetImage.path);
+            }
+          }
           changed();
           if (state.comparisonId === row.id) setComparison(null);
-          refreshLayers();
+          else { refreshImage(); paint(); }
           refreshRows();
         }, 'chip', { 'aria-label': `Șterge comparația ${row.label}` }))));
       comparisonList.scrollTop = top;
@@ -1198,8 +1212,9 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     }
   });
   const onStageCancel = event => { releaseTouchPointer(event); clearGesture(); };
+  const onLostCapture = event => { if (gesture?.id === event.pointerId) clearGesture(); };
   stage.addEventListener('pointercancel', onStageCancel);
-  stage.addEventListener('lostpointercapture', onStageCancel);
+  stage.addEventListener('lostpointercapture', onLostCapture);
   root.addEventListener('keydown', event => {
     const inField = Boolean(/** @type {Element | null} */ (event.target)?.closest('input, textarea, select'));
     if (!inField && !document.querySelector('dialog[open]')) {

@@ -1,11 +1,11 @@
 import { safePath } from './schema.js';
 import { openDatabase, assetBlob, getMeta, setMeta, writeSession, readSession } from './storage.js';
-import { el, button, toast } from './dom.js';
+import { el, button, toast, closeDialogs } from './dom.js';
 import { initAppearance } from './appearance.js';
-import { availableExercises } from './exercises.js';
+import { DEFAULT_INTERPRETATION_TARGET, availableExercises, validInterpretationTarget } from './exercises.js';
 import { createSwUpdater } from './sw-client.js';
 import {
-  SESSION_VERSION, createStudyState, act, friendlyError, noPack,
+  createStudyState, act, friendlyError, sessionProblem, reconcileSession, sameSessionContent,
   listStudyPacks, createPackJobs, reloadLearning,
 } from './study-state.js';
 import {
@@ -19,7 +19,9 @@ import {
 } from './study-settings.js';
 
 const state = createStudyState();
-const packJobs = createPackJobs();
+const packJobs = createPackJobs({
+  onBlocked: () => toast('Așteaptă finalizarea operației curente.', true),
+});
 let cleanup = [];
 let renderToken = 0;
 
@@ -50,6 +52,7 @@ const ctx = {
     state.page = 0;
     state.chapter = 'all';
     state.query = '';
+    state.onlyBookmarks = false;
     await setMeta('activeId', state.activeId);
     location.hash = 'library';
     await render();
@@ -72,6 +75,7 @@ async function render() {
   const previous = state.route;
   state.route = location.hash.slice(1).split('?')[0] || 'library';
   const freshCase = state.route.startsWith('case/') && state.route !== previous;
+  if (state.route !== previous) closeDialogs();
   const main = shell(ctx);
   if (state.route === 'library') renderLibrary(ctx, main);
   else if (state.route === 'cases') renderCases(ctx, main);
@@ -83,7 +87,10 @@ async function render() {
     renderPractice(ctx, main, state.route === 'exam' ? 'exam' : 'review');
   } else if (state.route === 'progress') renderProgress(ctx, main);
   else if (state.route === 'settings') await renderSettings(ctx, main, token, t => t === renderToken);
-  else main.append(noPack());
+  else main.append(el('section', { class: 'page' },
+    el('h1', { tabindex: '-1', 'data-page-heading': '' }, 'Pagina nu există'),
+    el('p', {}, 'Linkul nu corespunde unei pagini din aplicație.'),
+    button('Înapoi la bibliotecă', () => { location.hash = 'library'; }, 'button')));
   if (freshCase && token === renderToken) window.scrollTo(0, 0);
   if (state.route !== previous && token === renderToken) {
     const destination = /** @type {HTMLElement} */ (main.querySelector('[data-page-heading]') || main);
@@ -93,32 +100,35 @@ async function render() {
 
 async function boot() {
   await openDatabase();
-  [state.packs, state.activeId, state.viewerMode] = await Promise.all([
+  let storedTarget;
+  [state.packs, state.activeId, state.viewerMode, storedTarget] = await Promise.all([
     listStudyPacks(),
     getMeta('activeId'),
     getMeta('viewerMode', 'fit'),
+    getMeta('interpretationTarget', DEFAULT_INTERPRETATION_TARGET),
   ]);
+  state.interpretationTarget = validInterpretationTarget(storedTarget) ? storedTarget : DEFAULT_INTERPRETATION_TARGET;
   const stored = await readSession();
   state.session = stored.session;
   state.sessionRevision = stored.revision;
   await reloadLearning(state);
   state.viewerMode = state.viewerMode === 'fill' ? 'fill' : 'fit';
   if (!state.activeId || !state.packs.some(row => row.id === state.activeId)) state.activeId = state.packs[0]?.id || null;
-  if (state.session && (state.session.version !== SESSION_VERSION ||
+  if (state.session && (sessionProblem(state.session) ||
     !state.packs.some(row => row.id === state.session.packId && row.pack.revision === state.session.revision))) {
     state.sessionRevision = await writeSession(null, { expectedRevision: state.sessionRevision });
     state.session = null;
   }
-  if (state.session && !state.session.finished) {
+  if (state.session) {
     const record = state.packs.find(row => row.id === state.session.packId);
     if (record && !record.conversionError) {
-      const current = availableExercises(record.pack).catalogue.filter(q => q.kind === 'catalogue');
-      const resolved = state.session.questions.map(q => {
-        const match = current.find(candidate => candidate.caseId === q.caseId && candidate.id === q.id);
-        return match && !q.referenceNotes && match.referenceNotes ? { ...q, referenceNotes: match.referenceNotes } : q;
-      });
-      if (resolved.some((q, index) => q.referenceNotes !== state.session.questions[index].referenceNotes)) {
-        state.session = { ...state.session, questions: resolved };
+      const exercises = availableExercises(record.pack);
+      const reconciled = reconcileSession(state.session, [...exercises.catalogue, ...exercises.interpretation]);
+      if (!reconciled) {
+        state.sessionRevision = await writeSession(null, { expectedRevision: state.sessionRevision });
+        state.session = null;
+      } else if (!sameSessionContent(state.session, reconciled)) {
+        state.session = reconciled;
         state.sessionRevision = await writeSession(state.session, { expectedRevision: state.sessionRevision });
         state.session = { ...state.session, stamp: state.sessionRevision };
       }
@@ -142,6 +152,12 @@ async function boot() {
 
 initAppearance();
 bindTipGlobalListeners();
+document.querySelector('.skip-link')?.addEventListener('click', event => {
+  const main = document.getElementById('main');
+  if (!main) return;
+  event.preventDefault();
+  main.focus({ preventScroll: true });
+});
 window.addEventListener('hashchange', () => render().catch(error => toast(friendlyError(error), true)));
 window.addEventListener('beforeinstallprompt', event => {
   event.preventDefault();
