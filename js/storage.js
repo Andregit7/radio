@@ -1,4 +1,6 @@
 import { coursePackId, isRestoredPackId, restoredPackId, validStudyPackId, requireThat, parseJSON, LIMITS, MAX_BACKUP_PACKS } from './schema.js';
+import { availableQuestions, progressKey, questionSignature } from './core.js';
+import { packWithoutAnswerBanks } from './pack-compat.js';
 import { validNoteScore } from './exercises.js';
 import { defaultPackBaseUrl } from './default-pack.js';
 export const DB_NAME='radioeasy-study-v1';
@@ -178,6 +180,23 @@ export async function packAssets(record) {
   const db=await openDatabase();return requestResult(db.transaction('assets').objectStore('assets').index('token').getAll(record.token));
 }
 
+// Older diagnosis grades record only the selected IDs. While the original
+// material is still installed, attach the reference that the learner saw.
+function stampLegacyGrades(record, progress) {
+  if (!progress || !Object.keys(progress).some(key => key.startsWith(record.id + '|'))) return false;
+  let pack;
+  try { pack = packWithoutAnswerBanks(record.pack); } catch { return false; }
+  let changed = false;
+  for (const q of availableQuestions(pack, null, { kind: 'catalogue' })) {
+    const grade = progress[progressKey(record.id, q.id, q.kind)];
+    if (grade && grade.signature === questionSignature({ ...q, diagnosisReference: null })) {
+      grade.signature = questionSignature(q);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 // All replacements, assets, learning and selection commit together.
 // The previous pack remains intact when any write fails or quota is exceeded.
 // `guard.expectedToken` pins the version the user saw; `null` expects no installed copy.
@@ -191,8 +210,9 @@ export async function installPacks(prepared,learning=null,hosted=null,{expectedT
   const ids=prepared.map(candidate=>hosted?coursePackId(candidate.pack.id):candidate.localId ?? candidate.pack.id);
   let failure;
   collect([['packs',packs.getAll()],['session',meta.get('session')],['activeId',meta.get('activeId')],
-    ['revision',meta.get(SESSION_STAMP_KEY)]],state=>{
+    ['revision',meta.get(SESSION_STAMP_KEY)],['progress',meta.get('progress')]],state=>{
     try{
+      let gradesChanged=false;
       let sessionCleared=false,clearedRevision=null;
       for(const id of ids){
         const old=state.packs.find(row=>row.id===id);
@@ -208,6 +228,7 @@ export async function installPacks(prepared,learning=null,hosted=null,{expectedT
           sessionCleared=true;
         }
         if(!old)continue;
+        if(stampLegacyGrades(old,state.progress))gradesChanged=true;
         deleteTokenAssets(assets,old.token);
       }
       for(const [index,candidate] of prepared.entries()){
@@ -218,6 +239,7 @@ export async function installPacks(prepared,learning=null,hosted=null,{expectedT
       }
       // A removed session is closed for every tab that still holds its revision.
       if(sessionCleared)meta.put(clearedRevision,SESSION_STAMP_KEY);
+      if(gradesChanged)meta.put(state.progress,'progress');
       if(learning)for(const [key,value] of Object.entries(learning))meta.put(value,key);
       const finalIds=new Set([...state.packs.map(row=>row.id),...ids]);
       let activeId=state.activeId;

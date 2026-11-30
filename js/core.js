@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.2';
+export const APP_VERSION = '1.0.3';
 export const DAY = 86_400_000;
 export const SECTION_LABELS = Object.freeze({
   examination: 'Tipul examinării', projection: 'Incidență', findings: 'Semiologie',
@@ -79,6 +79,8 @@ export function questionSignature(question) {
   if(question.kind==='matching')
     return JSON.stringify(['matching',question.sectionId,question.prompt,
       [...question.pairs].sort((a,b)=>a.regionId.localeCompare(b.regionId)).map(row=>[row.regionId,row.itemId])]);
+  if(question.diagnosisReference && question.correctOptionIds?.length)
+    return JSON.stringify(['diagnosis', [...question.correctOptionIds].sort(), question.diagnosisReference]);
   if(question.referenceNotes?.length)return referenceSignature(question.referenceNotes);
   return JSON.stringify([question.kind,question.sectionId,question.prompt,[...question.correctOptionIds].sort(),
     (question.options || []).map(row=>[row.id,row.label]).sort((a,b)=>a[0].localeCompare(b[0]))]);
@@ -89,6 +91,7 @@ function legacyInterpretationSignature(question){
 export function matchingProgress(record,question) {
   if(!record)return null;
   if(record.signature===questionSignature(question))return record;
+  if(question.diagnosisReference && record.signature===questionSignature({...question, diagnosisReference: null}))return record;
   // Records written before noteDigest existed carry the old signature. Accept
   // them once; the next assessment rewrites the record with the digest.
   if(question.kind==='interpretation' && record.signature===legacyInterpretationSignature(question))return record;
@@ -136,10 +139,16 @@ export function chooseQuestions(questions, progress, packId, count, mode = 'revi
 export function availableQuestions(pack, bank = null, { kind = 'mixed', chapterIds = [] } = {}) {
   const allowed = new Set(chapterIds);
   const cases = new Map(pack.cases.map(item => [item.id, item]));
+  const labels = new Map((pack.diagnoses || []).map(diagnosis => [diagnosis.id, diagnosis.label]));
+  function diagnosisReference(item) {
+    const notes = item.sections.find(section => section.id === 'diagnosis')?.items
+      .map(row => row.text.trim()).filter(Boolean);
+    return referenceSignature([...new Set(notes?.length ? notes : item.diagnosisIds.map(id => labels.get(id)).filter(Boolean))]);
+  }
   const selectedCases = pack.cases.filter(item => !allowed.size || allowed.has(item.chapterId));
   const catalogue = kind === 'mcq' || kind === 'written' ? [] : selectedCases.filter(item => item.diagnosisIds.length).map(item => ({
     id: `diagnosis:${item.id}`, caseId: item.id, chapterId: item.chapterId, sectionId: 'diagnosis',
-    kind: 'catalogue', prompt: 'Care este diagnosticul pozitiv?', correctOptionIds: item.diagnosisIds,
+    kind: 'catalogue', prompt: 'Care este diagnosticul pozitiv?', correctOptionIds: item.diagnosisIds, diagnosisReference: diagnosisReference(item),
     feedback: item.sections.find(section => section.id === 'diagnosis')?.items.map(row => row.text).join('\n') || '',
   }));
   const authored = (bank?.items || []).filter(item => {

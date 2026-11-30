@@ -162,6 +162,11 @@ function openPositiveDiagnosisPicker(ctx, item) {
     if (nextIds.length === initialIds.length && nextIds.every((id, index) => id === initialIds[index])) return;
     ctx.changeCase(current => {
       current.diagnosisIds = nextIds;
+      for (const diagnosis of ctx.draft.pack.diagnoses) {
+        if (nextIds.includes(diagnosis.id) && !diagnosis.chapterIds.includes(current.chapterId)) {
+          diagnosis.chapterIds.push(current.chapterId);
+        }
+      }
       const section = current.sections.find(row => row.id === 'diagnosis');
       if (nextIds.length && !section.items.length) {
         for (const id of nextIds) {
@@ -564,6 +569,11 @@ export function renderCatalogue(ctx, work) {
               checked: (diagnosis.chapterIds ?? []).includes(c.id),
               onchange: () => {
                 const chapterIds = diagnosis.chapterIds ?? [];
+                if (!checkbox.checked && pack.cases.some(item => item.chapterId === c.id && item.diagnosisIds.includes(diagnosis.id))) {
+                  checkbox.checked = true;
+                  toast('Acest diagnostic este folosit de un caz din capitol.', true);
+                  return;
+                }
                 if (!checkbox.checked && chapterIds.length <= 1) {
                   checkbox.checked = true;
                   toast('Diagnosticul are nevoie de cel puțin un capitol.', true);

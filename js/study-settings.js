@@ -156,6 +156,7 @@ async function commitPack(ctx, prepared, expectedToken = null) {
   state.packs = await listStudyPacks();
   state.activeId = prepared.pack.id;
   await syncSession(state);
+  await reloadLearning(state);
   state.chapter = 'all';
   state.page = 0;
   state.query = '';
@@ -326,6 +327,7 @@ async function loadDefaultPack(ctx, manifest, previous, owner = undefined) {
     state.packs = await listStudyPacks();
     state.activeId = (await getMeta('activeId')) ?? state.packs[0]?.id ?? null;
     await syncSession(state);
+    await reloadLearning(state);
     if (!previous) {
       state.page = 0;
       state.chapter = 'all';

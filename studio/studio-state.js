@@ -65,8 +65,8 @@ export function projectFromRecord(record) {
 
 export function sanitiseForExport(pack) {
   const referencedComparisons = new Set();
+  const validTargets = new Map(pack.cases.map(row => [row.id, new Set(row.images.map(image => image.id))]));
   for (const item of pack.cases) {
-    const validTargets = new Map(pack.cases.map(row => [row.id, new Set(row.images.map(image => image.id))]));
     for (const row of item.comparisons || []) {
       if (validTargets.get(row.caseId)?.has(row.imageId)) referencedComparisons.add(`${row.caseId}|${row.imageId}`);
     }

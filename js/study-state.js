@@ -28,7 +28,7 @@ export function sameSessionContent(a, b) {
   return a.questions.every((q, index) => {
     const other = b.questions[index];
     return q.id === other.id && q.caseId === other.caseId && q.kind === other.kind &&
-      q.noteDigest === other.noteDigest &&
+      q.noteDigest === other.noteDigest && q.diagnosisReference === other.diagnosisReference &&
       JSON.stringify(q.referenceNotes ?? null) === JSON.stringify(other.referenceNotes ?? null);
   });
 }
@@ -44,7 +44,7 @@ export function reconcileSession(session, questions) {
     const match = byKey.get(`${q.kind}|${q.caseId}|${q.id}`);
     if (!match) return;
     if (original < session.index) index++;
-    kept.push({ ...q, ...(match.referenceNotes ? { referenceNotes: match.referenceNotes } : {}),
+    kept.push({ ...q, ...(match.diagnosisReference ? { diagnosisReference: match.diagnosisReference } : {}), ...(match.referenceNotes ? { referenceNotes: match.referenceNotes } : {}),
       ...(match.noteDigest ? { noteDigest: match.noteDigest } : {}) });
     answers.push(session.answers[original] ?? null);
   });

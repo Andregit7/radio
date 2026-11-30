@@ -541,7 +541,7 @@ export function renderPractice(ctx, main, mode) {
 
   function scopeChapters() {
     return scopeSelect ? scopes.find(scope => scope.id === scopeSelect.value).chapterIds
-      : pack.curriculum.chapters.map(chapter => chapter.id);
+      : scopes[0]?.chapterIds ?? pack.curriculum.chapters.map(chapter => chapter.id);
   }
   function drawChapters() {
     const allowed = scopeChapters();
