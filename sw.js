@@ -1,5 +1,5 @@
 /* Versioned, atomic app-shell cache. Imported materials live only in IndexedDB. */
-const VERSION='1.0.2-1071dd908fe7';
+const VERSION='1.0.2-2a9f44f37cc8';
 const PREFIX=`radioeasy-shell:${self.registration.scope}:`;
 // Caches created under the app's former name would otherwise stay on disk forever.
 const RETIRED_PREFIX='radia-shell:';

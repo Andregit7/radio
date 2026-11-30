@@ -1,4 +1,4 @@
-import { coursePackId, isRestoredPackId, restoredPackId, validStudyPackId, requireThat, parseJSON, LIMITS } from './schema.js';
+import { coursePackId, isRestoredPackId, restoredPackId, validStudyPackId, requireThat, parseJSON, LIMITS, MAX_BACKUP_PACKS } from './schema.js';
 import { validNoteScore } from './exercises.js';
 import { defaultPackBaseUrl } from './default-pack.js';
 export const DB_NAME='radioeasy-study-v1';
@@ -27,7 +27,7 @@ function clearRetiredDatabase(){
     request.onsuccess=request.onerror=request.onblocked=()=>resolve(undefined);
   });
 }
-let openedOnce=false;
+const openedDatabases=new Set();
 export async function openDatabase(name=database?.name || DB_NAME, pageUrl=globalThis.location?.href) {
   if(database && database.name===name)return database;
   requireThat(globalThis.indexedDB,'Browserul nu oferă stocare locală. Deschide aplicația în Safari, Chrome, Edge sau Firefox, într-o fereastră obișnuită.');
@@ -35,7 +35,7 @@ export async function openDatabase(name=database?.name || DB_NAME, pageUrl=globa
   // The first open creates/upgrades this build's schema. Later opens must accept
   // whatever version another tab installed, or a future upgrade leaves this tab
   // stuck with a VersionError on every write.
-  const request=openedOnce ? indexedDB.open(name) : indexedDB.open(name,2);
+  const request=openedDatabases.has(name) ? indexedDB.open(name) : indexedDB.open(name,2);
   request.onupgradeneeded=event=>{
     if(event.oldVersion===0){
       const db=request.result;
@@ -53,7 +53,7 @@ export async function openDatabase(name=database?.name || DB_NAME, pageUrl=globa
     return opened;
   });
   const opened=await Promise.race([openPromise,new Promise((_,reject)=>setTimeout(()=>{timedOut=true;reject(new Error('Stocarea este blocată. Închide celelalte file RadioEasy și încearcă din nou.'));},5000))]);
-  openedOnce=true;
+  openedDatabases.add(name);
   database=opened;
   opened.onversionchange=()=>{opened.close();if(database===opened)database=undefined;};return opened;
 }
@@ -284,7 +284,7 @@ function validateRecords(raw,pattern,extra=[]){
 
 export function validateLearning(raw) {
   requireThat(raw && raw.format==='radiology-learning-backup' && (raw.version===1 || raw.version===2),'Backup de progres incompatibil.');
-  requireThat(Number.isFinite(raw.createdAt) && Array.isArray(raw.packs) && raw.packs.length<=100,'Metadate de backup invalide.');
+  requireThat(Number.isFinite(raw.createdAt) && Array.isArray(raw.packs) && raw.packs.length<=MAX_BACKUP_PACKS,'Metadate de backup invalide.');
   if(raw.version===1)requireThat(learningVersion(raw.progress,raw.selfAssessments)===1,'Backupul versiunea 1 conține rezultate structurate.');
   const progress=validateRecords(raw.progress,/^[a-zA-Z0-9._:-]+\|(catalogue|mcq|matching|structured)$/);
   const selfAssessments=validateRecords(raw.selfAssessments,/^[a-zA-Z0-9._:-]+\|(interpretation|regions|written)$/,['scores']);
@@ -386,25 +386,8 @@ function nextRestoredId(packId,taken,from,maxSlot){
 // A learning identity with no embedded material is not an installation. It keeps
 // its exact source key so the merge cannot drop it, and it reserves its name so
 // an official snapshot never takes an identity that history already uses.
-export function planRestore(entries,{installed=[],installedRevisions=new Map(),retained=[],historyOnly=[],maxSlot=MAX_RESTORED_SLOT}={}){
+export function planRestore(entries,{installed=[],retained=[],historyOnly=[],maxSlot=MAX_RESTORED_SLOT}={}){
   const installedSet=new Set(installed);
-  // Reinstalling an archive that is already present must not create a second
-  // copy of the same pack. Only an exact revision match is reusable.
-  const reusable=new Map();
-  for(const [localId,info] of installedRevisions){
-    if(!installedSet.has(localId) || !info)continue;
-    reusable.set(localId,{packId:info.packId,revision:info.revision,used:false});
-  }
-  function reuseInstalled(packId,revision){
-    if(typeof revision!=='string')return null;
-    for(const [localId,info] of reusable){
-      if(info.used || info.packId!==packId || info.revision!==revision)continue;
-      if(localId!==coursePackId(packId) && !isRestoredPackId(localId,packId))continue;
-      info.used=true;
-      return localId;
-    }
-    return null;
-  }
   // Names spoken for before allocation: installed records, local learning and
   // incoming learning-only identities.
   const reserved=new Set([...installed,...retained,...historyOnly]);
@@ -418,9 +401,6 @@ export function planRestore(entries,{installed=[],installedRevisions=new Map(),r
     const personal=rows.find(row=>row.id===packId);
     if(personal){
       if(installedSet.has(packId)){
-        // The material stays as installed, but its learning identity is kept so
-        // the timestamp merge can restore progress after a local reset.
-        aliases.set(packId,packId);
         dispositions.push({entry:personal,action:'skip',reason:'installed'});
       }else{
         reserved.add(packId);installedIds.add(packId);aliases.set(packId,packId);
@@ -433,15 +413,11 @@ export function planRestore(entries,{installed=[],installedRevisions=new Map(),r
     const restored=rows.filter(row=>row.id!==packId && row.id!==coursePackId(packId))
       .sort((a,b)=>restoredSlot(a.id,packId)-restoredSlot(b.id,packId));
     for(const entry of official){
-      const existing=reuseInstalled(packId,entry.prepared?.pack?.revision);
-      if(existing){aliases.set(entry.id,existing);dispositions.push({entry,action:'skip',reason:'same-revision'});continue;}
       const targetId=nextRestoredId(packId,reserved,1,maxSlot);
       reserved.add(targetId);installedIds.add(targetId);aliases.set(entry.id,targetId);
       dispositions.push({entry,action:'install',targetId});
     }
     for(const entry of restored){
-      const existing=reuseInstalled(packId,entry.prepared?.pack?.revision);
-      if(existing){aliases.set(entry.id,existing);dispositions.push({entry,action:'skip',reason:'same-revision'});continue;}
       const targetId=nextRestoredId(packId,reserved,restoredSlot(entry.id,packId),maxSlot);
       reserved.add(targetId);installedIds.add(targetId);aliases.set(entry.id,targetId);
       dispositions.push({entry,action:'install',targetId});
@@ -488,8 +464,7 @@ export async function restoreStudyBackup(entries, incoming, preflight=_prepared=
       // Learning that names no embedded directory: it keeps its exact key, and
       // nothing in this archive can take that identity away from it.
       const historyOnly=[...referencedPackIds(incoming)].filter(id=>!embedded.has(id));
-      const installedRevisions=new Map(state.packs.map(row=>[row.id,{packId:row.pack.id,revision:row.pack.revision}]));
-      const plan=planRestore(entries,{installed:state.packs.map(row=>row.id),installedRevisions,
+      const plan=planRestore(entries,{installed:state.packs.map(row=>row.id),
         retained:[...referencedPackIds(current)],historyOnly});
       for(const {entry,action} of plan.dispositions)if(action==='install')preflight(entry.prepared);
       for(const {entry,action,targetId} of plan.dispositions){

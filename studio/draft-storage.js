@@ -103,8 +103,16 @@ export function writeDraft(db,record,files,previousFiles,select=true,{force=fals
         throw draftConflict('Schița locală s-a schimbat. Redeschide proiectul.');
     }
     const assets=tx.objectStore('assets');
-    for(const [path,blob] of files)if(previousFiles.get(path)!==blob)assets.put({draftId:id,path,blob});
-    for(const path of previousFiles.keys())if(!files.has(path))assets.delete([id,path]);
+    if(force){
+      const storedKeys=await requestValue(assets.index('draftId').getAllKeys(id));
+      for(const key of storedKeys){
+        const [,path]=/** @type {[string,string]} */ (key);
+        if(!files.has(path))assets.delete(key);
+      }
+    }else{
+      for(const path of previousFiles.keys())if(!files.has(path))assets.delete([id,path]);
+    }
+    for(const [path,blob] of files)if(force || previousFiles.get(path)!==blob)assets.put({draftId:id,path,blob});
     tx.objectStore('drafts').put(metadata);
     tx.objectStore('summaries').put({...draftSummary(metadata),storageToken:token});
     if(select)tx.objectStore('meta').put(id,'activeId');

@@ -1,4 +1,4 @@
-const VERSION='1.0.2-fc336a2f5504',PREFIX=`radioeasy-studio:${self.registration.scope}:`,RETIRED_PREFIX='radia-studio:',CACHE=PREFIX+VERSION;
+const VERSION='1.0.2-5c46d33f8493',PREFIX=`radioeasy-studio:${self.registration.scope}:`,RETIRED_PREFIX='radia-studio:',CACHE=PREFIX+VERSION;
 const FILES=['./','./index.html','./base.css','./studio.css','./landing.css','./annotation-workbench.css','./studio.js','./save-queue.js','./studio-state.js','./studio-editors.js','./studio-actions.js','./draft-storage.js','./landing.js','./annotation-workbench.js','./manifest.webmanifest','./release.json','./icons/icon.svg','./icons/icon-192.png','./icons/icon-512.png','./icons/maskable-512.png','./icons/apple-touch-icon.png','./lib/core.js','./lib/schema.js','./lib/pack-compat.js','./lib/default-pack.js','./lib/zip.js','./lib/archive.js','./lib/archive-worker.js','./lib/dom.js','./lib/credits.js','./lib/annotation-view.js','./lib/appearance.js','./lib/viewer.js','./lib/case-interpretation.js','./lib/sw-client.js'];
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const cache=await caches.open(CACHE);

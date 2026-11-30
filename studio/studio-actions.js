@@ -356,9 +356,8 @@ export function createStudioActions(ctx) {
     const use = async () => {
       if (ctx.draft) await ctx.saveQueue.flushSaves(ctx.draft.id);
       const database = await db();
-      const latest = existing ? await loadDraft(database, id) : null;
-      const record = { ...next, storageToken: latest?.storageToken, legacy: Boolean(latest?.migrationError), updatedAt: Date.now() };
-      const previousFiles = latest?.storageToken ? new Map(latest.files.map(({ path, blob }) => [path, blob])) : new Map();
+      const record = { ...next, storageToken: existing?.storageToken, legacy: Boolean(existing?.migrationError), updatedAt: Date.now() };
+      const previousFiles = existing?.storageToken ? new Map(existing.files.map(({ path, blob }) => [path, blob])) : new Map();
       next.storageToken = await writeDraft(database, record, next.files, previousFiles);
       next.savedFiles = new Map(next.files);
       ctx.drafts = [...ctx.drafts.filter(row => row.id !== id), draftSummary(record)];

@@ -60,9 +60,12 @@ export function parseJSON(value, max = LIMITS.json) {
   }); } catch (error) { throw new Error(`JSON invalid: ${error.message}`); }
 }
 
+// A full backup needs one manifest plus at least a pack document and an image per pack.
+export const MAX_BACKUP_PACKS = Math.floor((LIMITS.entries - 1) / 2);
+
 export function studyBackupPacks(raw, files) {
   requireThat(raw?.format === 'radiology-learning-backup' && [1, 2].includes(raw.version), 'Backup de progres incompatibil.');
-  requireThat(list(raw.packFolders, 100), 'Lista pachetelor din backup este invalidă.');
+  requireThat(list(raw.packFolders, MAX_BACKUP_PACKS), 'Lista pachetelor din backup este invalidă.');
   const byFolder = new Map(), localIds = new Set();
   for (const entry of raw.packFolders) {
     requireThat(object(entry) && typeof entry.folder === 'string' && /^packs\/[0-9]{3}\/$/.test(entry.folder) &&

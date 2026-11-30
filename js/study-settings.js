@@ -58,6 +58,7 @@ export async function exportProgress(ctx) {
   if (!job) return;
   try {
     const snapshot = await learningSnapshot(state.packs);
+    validateLearning(snapshot);
     const text = JSON.stringify(snapshot, null, 2);
     requireThat(new TextEncoder().encode(text).byteLength <= LIMITS.json,
       `Backupul de progres depășește limita de ${bytesLabel(LIMITS.json)} și nu ar putea fi restaurat.`);
@@ -113,6 +114,7 @@ export async function exportFull(ctx) {
       packs: snapshot.packs.map(row => ({ id: row.record.id, revision: row.record.pack.revision })),
       progress, selfAssessments, bookmarks: snapshot.learning.bookmarks, visited: snapshot.learning.visited, packFolders,
     };
+    validateLearning(backup);
     const backupText = JSON.stringify(backup);
     requireThat(new TextEncoder().encode(backupText).byteLength <= LIMITS.json,
       `Progresul depășește limita de ${bytesLabel(LIMITS.json)} pentru un backup care poate fi restaurat.`);

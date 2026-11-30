@@ -1,7 +1,7 @@
 {
   "app": "radioeasy-studio",
   "version": "1.0.2",
-  "buildId": "fc336a2f5504",
+  "buildId": "5c46d33f8493",
   "files": [
     {
       "path": ".nojekyll",
@@ -25,8 +25,8 @@
     },
     {
       "path": "draft-storage.js",
-      "bytes": 5593,
-      "sha256": "1aadd544eabf98b71003598b6cd0954d14e633d7867252639d11fb0968277350"
+      "bytes": 5871,
+      "sha256": "e55a0dec729c6a1e78775029c7c96c2b544e73faaaa9665b194788350881dad1"
     },
     {
       "path": "icons/apple-touch-icon.png",
@@ -120,8 +120,8 @@
     },
     {
       "path": "lib/schema.js",
-      "bytes": 30787,
-      "sha256": "e59c379f373927c7b7f9427b4b54f2588cbe8d93e29d7696258f7d9052a9303e"
+      "bytes": 30960,
+      "sha256": "b70aca78392239c1b4661cfb6a1ecc5bce73b91ec4c6a6b695d76c8382c7c90d"
     },
     {
       "path": "lib/sw-client.js",
@@ -150,8 +150,8 @@
     },
     {
       "path": "studio-actions.js",
-      "bytes": 25331,
-      "sha256": "93fbb738782488100522242a9a113c19a6cb1820f3d2171cc657ebc549b4ca92"
+      "bytes": 25269,
+      "sha256": "c19114b7396f84e8ae1124305321b72fba02d9a132d5f77c156838ef62755840"
     },
     {
       "path": "studio-editors.js",
@@ -176,8 +176,8 @@
     {
       "path": "sw.js",
       "bytes": 2319,
-      "sha256": "acf96b727b05ab629bf9cbcf564f9cdee6b8ec3a7bae1c66d40f7dd5fed111c4"
+      "sha256": "1d3721c1e02c65b4da9fbc0ed66cff5ebb7e0a05d4ac8ba6db6bfb07a6e08dc4"
     }
   ],
-  "totalBytes": 441646
+  "totalBytes": 442035
 }
