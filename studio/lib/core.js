@@ -212,6 +212,7 @@ export function bytesLabel(bytes = 0) {
 
 export function dateLabel(timestamp) {
   if (!timestamp) return 'Niciodată';
+  if (!Number.isFinite(timestamp) || Math.abs(timestamp) > 8.64e15) return 'Dată invalidă';
   return new Intl.DateTimeFormat('ro', { dateStyle: 'medium', timeStyle: 'short' }).format(timestamp);
 }
 

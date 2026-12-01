@@ -129,7 +129,7 @@ async function boot() {
         state.session = null;
       } else if (!sameSessionContent(state.session, reconciled)) {
         state.session = reconciled;
-        state.sessionRevision = await writeSession(state.session, { expectedRevision: state.sessionRevision });
+        state.sessionRevision = await writeSession(state.session, { expectedRevision: state.sessionRevision, expectedPackToken: record.token });
         state.session = { ...state.session, stamp: state.sessionRevision };
       }
     }

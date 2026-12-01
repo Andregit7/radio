@@ -6,6 +6,7 @@ import {
   MAX_LINE_WIDTH, MIN_LINE_WIDTH, placeAnnotationLabels, raiseAnnotations, updateAnnotationGeometry,
 } from './lib/annotation-view.js';
 import { radiographTools } from './lib/viewer.js';
+import { MAX_ANNOTATION_POINTS } from './lib/schema.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const SHAPES = {
@@ -1108,7 +1109,10 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
       const point = normalPoint(sample, gesture.box);
       const last = points.at(-1);
       const distance = Math.hypot((last[0] - point[0]) * gesture.box.width, (last[1] - point[1]) * gesture.box.height);
-      if (freehand && distance >= (final ? .001 : 1.6)) points.push(point);
+      if (freehand && distance >= (final ? .001 : 1.6)) {
+        if (points.length >= MAX_ANNOTATION_POINTS) { gesture.pointLimitExceeded = true; break; }
+        points.push(point);
+      }
       Object.assign(gesture.row, draftGeometry(gesture.row.shape, gesture.start, point, points));
     }
     if (!frame && !final) frame = requestAnimationFrame(() => {
@@ -1195,8 +1199,9 @@ export function annotationWorkbench({ item, pack, files, state, preferences = st
     if (gesture?.id !== event.pointerId) return;
     if (gesture.kind !== 'draw') { clearGesture(); return; }
     updateGesture(event, true);
-    const { row, box } = gesture;
+    const { row, box, pointLimitExceeded } = gesture;
     clearGesture();
+    if (pointLimitExceeded) { toast('Conturul are prea multe puncte. Desenează un contur mai scurt.'); return; }
     if (validGeometry(row, box)) {
       const { id: _id, style, ...geometry } = row;
       suppressMarkClick = true;

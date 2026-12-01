@@ -14,7 +14,7 @@ import {
 } from './default-pack.js';
 import { activeBuildId, latestRelease } from './sw-client.js';
 import {
-  isCoursePack, courseRecord, originLabel, act, friendlyError,
+  activePack, isCoursePack, courseRecord, originLabel, act, friendlyError,
   listStudyPacks, preflightConversion, filesForPack, syncSession, reloadLearning,
   activeSelectionAfterInstall,
 } from './study-state.js';
@@ -59,7 +59,7 @@ export async function exportProgress(ctx) {
   try {
     const snapshot = await learningSnapshot(state.packs);
     validateLearning(snapshot);
-    const text = JSON.stringify(snapshot, null, 2);
+    const text = JSON.stringify(snapshot);
     requireThat(new TextEncoder().encode(text).byteLength <= LIMITS.json,
       `Backupul de progres depășește limita de ${bytesLabel(LIMITS.json)} și nu ar putea fi restaurat.`);
     job.lock();
@@ -248,9 +248,16 @@ function confirmRemove(ctx, record) {
         const action = /** @type {HTMLButtonElement} */ (event.currentTarget);
         action.disabled = true;
         try {
+          const previousActive = activePack(state)?.id;
           await removePack(record, record.token);
           state.packs = await listStudyPacks();
           state.activeId = await getMeta('activeId');
+          if (previousActive !== activePack(state)?.id) {
+            state.page = 0;
+            state.chapter = 'all';
+            state.query = '';
+            state.onlyBookmarks = false;
+          }
           if (state.session?.packId === record.id) await syncSession(state);
           /** @type {HTMLDialogElement} */ (document.getElementById('modal')).close();
           await render();

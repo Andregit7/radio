@@ -217,7 +217,13 @@ export function createSwUpdater({
         onBlocked();
         return 'guarded';
       }
-      if (reason === 'force') await resetAppShell();
+      if (reason === 'force') {
+        await resetAppShell();
+        if (!canTransition()) { onBlocked(); return 'guarded'; }
+        try { await beforeActivate(); }
+        catch (error) { onFlushError(error); return 'refused'; }
+        if (!canTransition()) { onBlocked(); return 'guarded'; }
+      }
       reloadForUpdate();
       return 'reloaded';
     })();

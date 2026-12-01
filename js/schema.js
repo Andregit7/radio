@@ -90,7 +90,7 @@ export function studyBackupPacks(raw, files) {
   return entries;
 }
 
-const MAX_ANNOTATION_POINTS = 10000;
+export const MAX_ANNOTATION_POINTS = 10000;
 function points(row, minimum) {
   return Array.isArray(row) && row.length >= minimum && row.length <= MAX_ANNOTATION_POINTS &&
     row.every(point => Array.isArray(point) && point.length === 2 && point.every(range));
@@ -403,7 +403,11 @@ export function imageDimensions(data) {
 
 export async function validateFiles(files, onProgress = _p => {}) {
   const map = files instanceof Map ? files : new Map(files.map(f=>[f.name, f.data]));
+  requireThat((files instanceof Map || files.length===map.size) &&
+    new Set([...map.keys()].map(path=>path.toLowerCase())).size===map.size,
+    'Arhiva conține căi de fișiere duplicate.');
   requireThat(map.has('pack.json'), 'Lipsește pack.json din rădăcina arhivei.');
+  requireThat(map.size<=LIMITS.entries,'Prea multe fișiere pentru o singură arhivă.');
   const decode = data => {requireThat(data.byteLength<=LIMITS.json,'Fișierul JSON depășește limita de 3 MiB.');return new TextDecoder('utf-8',{fatal:true}).decode(data);};
   const {pack,assets} = validatePack(parseJSON(decode(map.get('pack.json'))));
   const bank = map.has('questions.json') ? validateQuestions(parseJSON(decode(map.get('questions.json'))),pack) : null;
@@ -419,7 +423,7 @@ export async function validateFiles(files, onProgress = _p => {}) {
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('');
       requireThat(hash===metadata.sha256, `Imagine coruptă: ${path}`);
     }
-    total+=data.byteLength; blobs.push({path,blob:new Blob([data],{type:dims.mime})});
+    total+=data.byteLength; requireThat(total<=LIMITS.total,'Pachet prea mare; împarte materialele în pachete mai mici.'); blobs.push({path,blob:new Blob([data],{type:dims.mime})});
     onProgress(blobs.length/assets.size);
   }
   const expected=new Set(['pack.json','questions.json',...assets.keys()]);

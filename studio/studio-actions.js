@@ -102,6 +102,8 @@ export function createStudioActions(ctx) {
     const record = await loadDraft(database, id);
     requireThat(record, 'Pachetul nu mai este disponibil.');
     await requestValue(database.transaction('meta', 'readwrite').objectStore('meta').put(id, 'activeId'));
+    // Opening a legacy draft may migrate it and assign its first token.
+    ctx.drafts = [...ctx.drafts.filter(row => row.id !== id), draftSummary(record)];
     ctx.openWorkspace(projectFromRecord(record), { persistedId: id });
     if (record.migrationError) toast('Imaginile rămân în schița originală. Migrarea va fi reîncercată.', true);
     ctx.render();
@@ -266,8 +268,10 @@ export function createStudioActions(ctx) {
     })) return;
     const isActive = ctx.draft?.id === entry.id;
     ctx.saveQueue.clearTimer(entry.id);
-    try { await ctx.saveQueue.flushSaves(entry.id); } catch {}
-    await eraseDraft(await db(), entry.id);
+    // Do not discard dirty work if a flush failed, including quota or abort.
+    await ctx.saveQueue.flushSaves(entry.id);
+    const expectedToken = ctx.projects.get(entry.id)?.storageToken ?? entry.storageToken ?? null;
+    await eraseDraft(await db(), entry.id, expectedToken);
     ctx.saveQueue.markDeleted(entry.id);
     if (ctx.selectedDraftId === entry.id) ctx.selectedDraftId = null;
     ctx.projects.delete(entry.id);
@@ -360,7 +364,7 @@ export function createStudioActions(ctx) {
       const previousFiles = existing?.storageToken ? new Map(existing.files.map(({ path, blob }) => [path, blob])) : new Map();
       next.storageToken = await writeDraft(database, record, next.files, previousFiles);
       next.savedFiles = new Map(next.files);
-      ctx.drafts = [...ctx.drafts.filter(row => row.id !== id), draftSummary(record)];
+      ctx.drafts = [...ctx.drafts.filter(row => row.id !== id), draftSummary({ ...record, storageToken: next.storageToken })];
       ctx.openWorkspace(next, { persistedId: id });
       ctx.status('Salvat local');
       ctx.render();

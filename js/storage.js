@@ -296,7 +296,7 @@ function validateRecords(raw,pattern,extra=[]){
     const separator=key.indexOf('|');
     requireThat(separator>0 && validStudyPackId(key.slice(0,separator)) && pattern.test(key.slice(separator+1)) && key.length<400,'Cheie de progres invalidă.');
     requireThat(value && ['attempts','correct','streak','lapses'].every(k=>Number.isInteger(value[k]) && value[k]>=0 && value[k]<=1000000) && value.correct<=value.attempts && value.streak<=value.attempts && value.lapses<=value.attempts,'Număr de încercări invalid.');
-    requireThat(Number.isFinite(value.intervalDays) && value.intervalDays>=0 && value.intervalDays<=90 && Number.isFinite(value.dueAt) && value.dueAt>=0 && Number.isFinite(value.lastAt) && value.lastAt>=0 && typeof value.lastCorrect==='boolean','Dată de recapitulare invalidă.');
+    requireThat(Number.isFinite(value.intervalDays) && value.intervalDays>=0 && value.intervalDays<=90 && Number.isFinite(value.dueAt) && value.dueAt>=0 && value.dueAt<=8.64e15 && Number.isFinite(value.lastAt) && value.lastAt>=0 && value.lastAt<=8.64e15 && typeof value.lastCorrect==='boolean','Dată de recapitulare invalidă.');
     requireThat(typeof value.signature==='string' && value.signature.length<=20000,'Identificarea întrebării lipsește.');
     clean[key]=Object.fromEntries([...LEARNING_FIELDS,...extra].filter(k=>k in value).map(k=>[k,value[k]]));
     for(const k of ['sectionId','chapterId','caseId']) if(k in clean[key]) requireThat(typeof clean[key][k]==='string' && /^[a-zA-Z0-9._:-]{1,120}$/.test(clean[key][k]),'Referință de progres invalidă.');
@@ -352,13 +352,21 @@ export function referencedPackIds(learning){
   return ids;
 }
 
-export function mergeCollections(current, incoming){
+export function mergeCollections(current, incoming, records=[]){
   const merged={progress:{...current.progress},selfAssessments:{...current.selfAssessments}};
   for(const name of ['progress','selfAssessments'])
     for(const [key,record] of Object.entries(incoming[name]))
       if(!merged[name][key] || record.lastAt>merged[name][key].lastAt)merged[name][key]=record;
   merged.bookmarks=[...new Set([...current.bookmarks,...incoming.bookmarks])];
   merged.visited=[...new Set([...current.visited,...incoming.visited])];
+  requireThat(Object.keys(merged.progress).length<=20000 &&
+    Object.keys(merged.selfAssessments).length<=20000 &&
+    merged.bookmarks.length<=20000 && merged.visited.length<=20000,
+    'Progresul combinat depășește limita permisă. Datele existente au rămas intacte.');
+  const envelope={format:'radiology-learning-backup',version:learningVersion(merged.progress,merged.selfAssessments),
+    createdAt:Date.now(),packs:records.map(row=>({id:row.id,revision:row.pack.revision})),...merged};
+  requireThat(envelope.packs.length<=MAX_BACKUP_PACKS && new TextEncoder().encode(JSON.stringify(envelope)).byteLength<=LIMITS.json,
+    'Progresul combinat depășește limita unui backup restaurabil. Datele existente au rămas intacte.');
   return merged;
 }
 
@@ -495,7 +503,8 @@ export async function restoreStudyBackup(entries, incoming, preflight=_prepared=
         for(const file of prepared.blobs)assets.put({key:`${token}/${file.path}`,token,path:file.path,blob:file.blob});
         packs.put({id:targetId,pack:prepared.pack,bank:prepared.bank,token,total:prepared.total,importedAt:Date.now()});
       }
-      const merged=mergeCollections(current,remapLearning(incoming,plan.aliases));
+      const finalRecords=[...state.packs,...plan.dispositions.filter(row=>row.action==='install').map(row=>({id:row.targetId,pack:row.entry.prepared.pack}))];
+      const merged=mergeCollections(current,remapLearning(incoming,plan.aliases),finalRecords);
       for(const name of COLLECTIONS)meta.put(merged[name],name);
       let activeId=state.activeId;
       if(!plan.installedIds.has(activeId))activeId=plan.installedIds.size?[...plan.installedIds].sort()[0]:null;
@@ -526,14 +535,14 @@ export async function restoreLearningFile(file,beforeCommit=()=>{}) {
   try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{throw new Error('Backupul nu este un fișier text UTF-8 valid.');}
   const incoming=validateLearning(parseJSON(text));
   beforeCommit();
-  const db=await openDatabase(),tx=db.transaction('meta','readwrite'),done=transactionDone(tx);
+  const db=await openDatabase(),tx=db.transaction(['meta','packs'],'readwrite'),done=transactionDone(tx);
   const meta=tx.objectStore('meta');
   let failure,merged;
-  collect(COLLECTIONS.map(key=>[key,meta.get(key)]),state=>{
+  collect([...COLLECTIONS.map(key=>[key,meta.get(key)]),['packs',tx.objectStore('packs').getAll()]],state=>{
     try{
       const current=emptyLearning();
       for(const name of COLLECTIONS)if(state[name]!=null)current[name]=state[name];
-      merged=mergeCollections(current,incoming);
+      merged=mergeCollections(current,incoming,state.packs);
       for(const name of COLLECTIONS)meta.put(merged[name],name);
     }catch(error){failure=error;tx.abort();}
   });
@@ -550,11 +559,12 @@ function applyPatch(existing, patch){
   if(typeof patch==='function')return patch(existing || {});
   return {...(existing || {}),...patch};
 }
-export async function writeSession(session,{expectedRevision=null,expectedStamp=null,progress=null,selfAssessments=null}={}){
-  const db=await openDatabase(),tx=db.transaction('meta','readwrite'),done=transactionDone(tx);
+export async function writeSession(session,{expectedRevision=null,expectedStamp=null,progress=null,selfAssessments=null,expectedPackToken=undefined}={}){
+  const db=await openDatabase(),tx=db.transaction(session ? ['meta','packs'] : 'meta','readwrite'),done=transactionDone(tx);
   const store=tx.objectStore('meta');
   // Both halves are read in this one transaction, before any write is issued.
   const readers=[['session',store.get('session')],['revision',store.get(SESSION_STAMP_KEY)]];
+  if(session)readers.push(['pack',tx.objectStore('packs').get(session.packId)]);
   if(progress)readers.push(['progress',store.get('progress')]);
   if(selfAssessments)readers.push(['selfAssessments',store.get('selfAssessments')]);
   let failure,revision;
@@ -566,6 +576,9 @@ export async function writeSession(session,{expectedRevision=null,expectedStamp=
       // Both are checked even when no session payload exists.
       const expected=expectedRevision ?? expectedStamp ?? 0;
       requireThat(current===expected,'Sesiunea a fost modificată în altă filă. Reîncarcă pagina.');
+      if(session) requireThat(state.pack && state.pack.pack.revision===session.revision &&
+        typeof expectedPackToken==='string' && state.pack.token===expectedPackToken,
+        'Materialul s-a schimbat între timp. Reîncarcă pagina.');
       revision=nextSessionRevision(current);
       if(session==null)store.delete('session');
       else store.put({...session,stamp:revision},'session');

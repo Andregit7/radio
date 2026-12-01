@@ -1,7 +1,7 @@
 {
   "app": "radioeasy-studio",
   "version": "1.0.3",
-  "buildId": "cee2df02aa9e",
+  "buildId": "2918363f6887",
   "files": [
     {
       "path": ".nojekyll",
@@ -15,8 +15,8 @@
     },
     {
       "path": "annotation-workbench.js",
-      "bytes": 67633,
-      "sha256": "2df16510e3fc86bd8da4031e465a798044c25326b8793c79b7d7b127f2037463"
+      "bytes": 67940,
+      "sha256": "5797fa599f573fea7b8556e3934d8cbcb1e78aeda66ec255d8b39a54d07eb0f2"
     },
     {
       "path": "base.css",
@@ -25,8 +25,8 @@
     },
     {
       "path": "draft-storage.js",
-      "bytes": 5871,
-      "sha256": "e55a0dec729c6a1e78775029c7c96c2b544e73faaaa9665b194788350881dad1"
+      "bytes": 6276,
+      "sha256": "8298652570b96fbcaad9de9cc038ec9a72a6fcf212289be174ff8f36f2b2a576"
     },
     {
       "path": "icons/apple-touch-icon.png",
@@ -95,8 +95,8 @@
     },
     {
       "path": "lib/core.js",
-      "bytes": 12025,
-      "sha256": "40c1130c2ec42c5254499c435c77239668ecbb02412c6c03aa069253d9564179"
+      "bytes": 12119,
+      "sha256": "23cca8af67f776a7138003c823e30a92404e719cd1478157cb934ae90be017a8"
     },
     {
       "path": "lib/credits.js",
@@ -120,13 +120,13 @@
     },
     {
       "path": "lib/schema.js",
-      "bytes": 31037,
-      "sha256": "0acc700676822deffbd9a9c376dd780fb55dc54621203f2c478437b3e44c1fdc"
+      "bytes": 31426,
+      "sha256": "385a76cd12774c8e3ab5b4e277a480fec404d896cc9a401b0973e746c19110a9"
     },
     {
       "path": "lib/sw-client.js",
-      "bytes": 11629,
-      "sha256": "2e783db7ceac7f94291eb71b63f34fe684bddd7a2415d7030fb58c6a4845aebe"
+      "bytes": 11882,
+      "sha256": "52a0cd6a24ea51ac3b4ff83679abdab094a73425912421f168c5c3ed2ca85d6f"
     },
     {
       "path": "lib/viewer.js",
@@ -145,13 +145,13 @@
     },
     {
       "path": "save-queue.js",
-      "bytes": 5972,
-      "sha256": "16ce092106c1b42bf066dced36cf7110f4898e48d7a8c18aeae31b955551cc49"
+      "bytes": 6166,
+      "sha256": "c59742c2f18867a5037c2fb13dc601c1519b24a2b69907d1079a99b542253e00"
     },
     {
       "path": "studio-actions.js",
-      "bytes": 25306,
-      "sha256": "c98f37cc518be503d5586a63dbbdfaf21c75d9522673f1d974fb1e072a79f3b2"
+      "bytes": 25678,
+      "sha256": "d10c5828bbfe2c51cc1322f5ac41ecd6f909a999749c91463b1be57b83084a91"
     },
     {
       "path": "studio-editors.js",
@@ -176,8 +176,8 @@
     {
       "path": "sw.js",
       "bytes": 2319,
-      "sha256": "3cb06ad50495060c4092e2a39ccca58d688fe33277edaa9398edb8211eb2cd67"
+      "sha256": "7ef01a00d04204e8fd3ff8e508e7bf955043e5f06fd89a414a7e3d197fb4d4d9"
     }
   ],
-  "totalBytes": 443779
+  "totalBytes": 445793
 }

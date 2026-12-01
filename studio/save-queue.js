@@ -47,6 +47,7 @@ export function createSaveQueue({
     clearTimeout(state.timer);
     state.dirty = Math.max(state.committed, previousDirty);
     onStatus(state.committed >= state.dirty ? 'Salvat local' : 'Nesalvat', id);
+    if (!state.deleted && state.committed < state.dirty) scheduleSave(id, state);
   }
 
   function touch(id) {
@@ -54,6 +55,10 @@ export function createSaveQueue({
     const state = stateFor(id);
     state.dirty++;
     onStatus('Se salvează…', id);
+    scheduleSave(id, state);
+  }
+
+  function scheduleSave(id, state) {
     clearTimeout(state.timer);
     state.timer = setTimeout(() => {
       saveNow(id).catch(error => {
@@ -89,7 +94,7 @@ export function createSaveQueue({
       project.legacy = false;
       if (state.deleted) return;
       state.committed = Math.max(state.committed, generation);
-      onSavedSummary(entry, id, state.committed >= state.dirty);
+      onSavedSummary({...entry, storageToken: project.storageToken}, id, state.committed >= state.dirty);
     })());
     let failed = null;
     try { await card; }

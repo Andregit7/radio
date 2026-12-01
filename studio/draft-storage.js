@@ -59,8 +59,8 @@ export function listDraftSummaries(db){
   });
 }
 
-export function draftSummary({id,source,pack,updatedAt}){
-  return {id,source,title:pack.title,revision:pack.revision,updatedAt};
+export function draftSummary({id,source,pack,updatedAt,storageToken=undefined}){
+  return {id,source,title:pack.title,revision:pack.revision,updatedAt,storageToken};
 }
 
 // Read metadata and its images from one snapshot. Migration is retriable: a
@@ -120,8 +120,12 @@ export function writeDraft(db,record,files,previousFiles,select=true,{force=fals
   });
 }
 
-export function eraseDraft(db,id){
+export function eraseDraft(db,id,expectedToken){
   return transaction(db,['drafts','assets','summaries','meta'],'readwrite',async tx=>{
+    const current=await requestValue(tx.objectStore('summaries').get(id));
+    const exists=await requestValue(tx.objectStore('drafts').getKey(id));
+    if(exists===undefined || !expectedToken || current?.storageToken!==expectedToken)
+      throw draftConflict('Schița s-a schimbat sau nu a fost migrată. Redeschide proiectul și încearcă din nou.');
     const assets=tx.objectStore('assets');
     const keys=await requestValue(assets.index('draftId').getAllKeys(id));
     for(const key of keys)assets.delete(key);

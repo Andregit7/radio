@@ -50,7 +50,7 @@ export function exerciseLabel(q) {
 // be overwritten. A `patch` function computes the record from the committed one
 // inside the same transaction, so a grade derived from a stale progress copy
 // cannot replace a newer result for the same key.
-export async function commitSession(state, nextSession, changed = null) {
+export async function commitSession(state, nextSession, changed = null, record = state.packs.find(row=>row.id===nextSession?.packId)) {
   let updated;
   const patch = changed && (committed => {
     updated = { ...committed, [changed.key]: changed.record(committed[changed.key]) };
@@ -58,6 +58,7 @@ export async function commitSession(state, nextSession, changed = null) {
   });
   const revision = await writeSession(nextSession, {
     expectedRevision: state.sessionRevision,
+    expectedPackToken: nextSession && record?.id===nextSession.packId ? record.token : undefined,
     progress: changed?.collection === 'progress' ? patch : null,
     selfAssessments: changed?.collection === 'selfAssessments' ? patch : null,
   });
@@ -88,7 +89,7 @@ export async function saveVerification(state, record, index, verification, advan
   const updated = { ...answer, ...verification };
   const next = advance ? advanceSession(session, updated) : sessionAnswer(session, updated, index);
   const changed = attemptRecord(record, q, updated, rating, state.interpretationTarget);
-  await commitSession(state, next, changed);
+  await commitSession(state, next, changed, record);
 }
 
 function noteRatingPanel(source, answer, onChange = null, { target = DEFAULT_INTERPRETATION_TARGET, onTargetChange = null } = {}) {
@@ -228,7 +229,7 @@ async function beginSession(ctx, record, questions, mode) {
     version: SESSION_VERSION, packId: record.id, revision: record.pack.revision, mode,
     startedAt: Date.now(), index: 0, finished: false, answers: [], questions,
   };
-  await commitSession(state, next);
+  await commitSession(state, next, null, record);
   const route = mode === 'exam' ? 'exam' : 'practice';
   if (location.hash !== '#' + route) location.hash = route;
   else await render();
