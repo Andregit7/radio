@@ -1,11 +1,25 @@
 import { el, button, icon } from './dom.js';
 import { activeBuildId, latestRelease } from './sw-client.js';
 
+// Only the explicit Pages-shaped loopback preview rewrites companion links.
+// Ordinary dev servers and the public deployment keep their existing URLs.
+export function counterpartHref(href, pageUrl = globalThis.location?.href) {
+  if (!pageUrl) return href;
+  const page = new URL(pageUrl), target = new URL(href);
+  if (page.protocol === 'http:' && page.hostname === '127.0.0.1' &&
+      /^\/radio\/(?:studio\/)?(?:index\.html)?$/.test(page.pathname) &&
+      target.origin === 'https://andregit7.github.io' &&
+      ['/radio/', '/radio/studio/'].includes(target.pathname)) {
+    return new URL(target.pathname + target.search + target.hash, page.origin).href;
+  }
+  return href;
+}
+
 export function tourSettings(onReplay, counterpart, href) {
   return el('section', { class: 'settings-card full' }, el('h2', {}, icon('info', 19), 'Ghid de utilizare'),
     el('p', {}, 'Parcurge meniurile și află cum se transferă pachetele între cele două aplicații.'),
     el('div', { class: 'button-row' }, button('Reia turul', onReplay, 'button', { 'data-tour-replay': '' }),
-      el('a', { class: 'button secondary', href, target: '_blank', rel: 'noopener noreferrer' }, `Deschide RadioEasy ${counterpart}`)));
+      el('a', { class: 'button secondary', href: counterpartHref(href), target: '_blank', rel: 'noopener noreferrer' }, `Deschide RadioEasy ${counterpart}`)));
 }
 
 export function installationGuide(app, dataDescription) {
