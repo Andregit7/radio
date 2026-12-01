@@ -185,6 +185,7 @@ export function shell(ctx) {
     href: `#${route}`,
     class: `nav-item ${current === route ? 'active' : ''}`,
     title: label,
+    'data-tour-target': route,
     'aria-current': current === route ? 'page' : null,
   }, icon(name), el('span', {}, label));
   const brand = el('a', { href: '#library', class: 'brand', 'aria-label': 'RadioEasy' },
@@ -210,7 +211,7 @@ export function shell(ctx) {
       el('div', { class: 'sidebar-bottom' }, themeControl(),
         button([icon('refresh'), el('span', { 'aria-live': 'polite' }, updateCheckLabel())],
           act(() => onCheckForUpdates()), 'nav-item update-check', { disabled: state.updateChecking, title: 'Verifică actualizările' }),
-        navLink('settings', 'Date & instalare', 'settings'),
+        navLink('settings', 'Date & setări', 'settings'),
         creditsButton(),
         el('div', { class: 'sidebar-version' }, `v${APP_VERSION}`))));
   const mobileToggle = button(icon('menu', 21), () => setMobileMenu(mobileToggle.getAttribute('aria-expanded') !== 'true'),
@@ -221,8 +222,8 @@ export function shell(ctx) {
     ? el('div', { class: 'update-banner' }, el('span', {}, 'O versiune nouă este gata.'), button('Actualizează acum', act(() => onActivateUpdate()), 'button secondary'))
     : null;
   const mobile = el('nav', { class: 'mobile-nav', 'aria-label': 'Navigare mobilă' },
-    ...routes.map(([route, label, name]) => link([icon(name), el('span', {}, label)], `#${route}`, current === route ? 'active' : '')),
-    link([icon('settings'), el('span', {}, 'Date')], '#settings', current === 'settings' ? 'active' : ''));
+    ...routes.map(([route, label, name]) => el('a', { href: `#${route}`, class: current === route ? 'active' : '', 'data-tour-target': route }, icon(name), el('span', {}, label))),
+    el('a', { href: '#settings', class: current === 'settings' ? 'active' : '', 'data-tour-target': 'settings', 'aria-label': 'Date & setări' }, icon('settings'), el('span', {}, 'Setări')));
   const layout = el('div', { class: 'app-shell' }, top, side, el('div', { class: 'main-shell' }, update, main), mobile);
   const desktopCollapsed = () => (navPreference == null ? narrowNav.matches : navPreference === 'true');
   function updateDesktopMenu() {

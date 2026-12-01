@@ -12,12 +12,13 @@ import {
   defaultPackAction, defaultPackBaseUrl, downloadDefaultPack, fetchDefaultPackManifest,
   validateDefaultPackContents,
 } from './default-pack.js';
-import { activeBuildId, latestRelease } from './sw-client.js';
+import { buildDetails, installationGuide, tourSettings } from './settings-common.js';
 import {
   activePack, isCoursePack, courseRecord, originLabel, act, friendlyError,
   listStudyPacks, preflightConversion, filesForPack, syncSession, reloadLearning,
   activeSelectionAfterInstall,
 } from './study-state.js';
+import { themeControl } from './appearance.js';
 import { heading } from './study-ui.js';
 
 let defaultPackRequest = 0;
@@ -419,18 +420,15 @@ export async function checkForUpdates(ctx) {
 
 export async function renderSettings(ctx, main, token, isCurrentRender) {
   const { state, sw, render, onPickBackup } = ctx;
-  main.append(heading('Date & instalare', 'Copie de siguranță, instalare și materiale.'));
+  main.append(heading('Date & setări', 'Ghid de utilizare, copii de siguranță, actualizări și instalare.'));
   const installedPack = state.packs.find(row => isCoursePack(row));
   const lastExportValue = el('strong', {}, 'Se verifică…');
-  const buildValue = el('strong', {}, 'Se inițializează');
-  const latestValue = el('strong', {}, 'Se verifică…');
   const latestPackValue = el('strong', {}, state.defaultPack ? `versiunea ${state.defaultPack.revision}` : 'Se verifică…');
 
   const backup = el('section', { class: 'settings-card' }, el('h2', {}, icon('download', 19), 'Copie de siguranță'),
     el('p', {}, 'Salvează progresul într-un fișier. Pentru imagini și explicații, folosește copia completă.'),
     el('div', { class: 'detail-row' }, el('span', {}, 'Ultima copie'), lastExportValue),
-    el('div', { class: 'detail-row' }, el('span', {}, 'Build activ'), buildValue),
-    el('div', { class: 'detail-row' }, el('span', {}, 'Ultimul build publicat'), latestValue),
+    buildDetails(),
     el('div', { class: 'detail-row' }, el('span', {}, 'Pachet de curs instalat'), el('strong', {}, installedPack ? `versiunea ${installedPack.pack.revision}` : 'Neinstalat')),
     el('div', { class: 'detail-row' }, el('span', {}, 'Ultimul pachet publicat'), latestPackValue),
     el('div', { class: 'button-row' },
@@ -440,7 +438,6 @@ export async function renderSettings(ctx, main, token, isCurrentRender) {
     el('p', { class: 'field-help' }, 'Fișierul de progres nu include imaginile. Copia completă le include.'));
 
   const install = el('section', { class: 'settings-card' }, el('h2', {}, icon('plus', 19), 'Instalează RadioEasy'),
-    el('p', {}, 'Deschide linkul direct în browser, apoi adaugă aplicația. Importă materialele din aplicația instalată pentru a păstra studiul în același loc.'),
     button([icon('refresh', 15), el('span', { 'aria-live': 'polite' }, updateCheckLabel(state))],
       act(() => checkForUpdates(ctx)), 'button secondary update-check', { disabled: state.updateChecking }),
     button('Reîncarcă forțat', act(async () => {
@@ -450,13 +447,7 @@ export async function renderSettings(ctx, main, token, isCurrentRender) {
     }), 'button ghost', { title: 'Resetează workerul și reîncarcă din rețea; materialele și progresul rămân salvate' }),
     el('p', { class: 'field-help' }, 'Verifică aplicația și pachetul de curs. Actualizările păstrează materialele și progresul compatibil.'),
     state.prompt ? button('Instalează aplicația', act(async () => { await state.prompt.prompt(); state.prompt = null; await render(); })) : null,
-    el('ol', { class: 'install-steps' },
-      el('li', {}, 'iPhone / iPad: Safari → Partajează → Adaugă pe ecranul principal.'),
-      el('li', {}, 'Android: Chrome → meniu → Instalează / Adaugă pe ecranul principal.'),
-      el('li', {}, 'Windows: Chrome sau Edge → pictograma de instalare din bara de adrese.'),
-      el('li', {}, 'macOS: Safari → Fișier → Adaugă în Dock; sau instalare din Chrome/Edge.')),
-    el('details', { class: 'help-details' }, el('summary', {}, 'Ai deschis linkul din Discord sau altă aplicație?'),
-      el('p', {}, 'Deschide meniul linkului și alege Safari sau Chrome. Dacă opțiunea lipsește, copiază linkul și lipește-l în browser.')));
+    installationGuide('Study', 'Pentru transfer între browsere sau dispozitive, folosește „Salvează tot, cu imagini” și restaurează copia în noua aplicație.'));
 
   const privacy = el('section', { class: 'settings-card' }, el('h2', {}, icon('shield', 19), 'Datele rămân pe dispozitiv'),
     el('p', {}, 'Fără cont, reclame sau trimiterea materialelor către un server. Materialele, răspunsurile și progresul sunt salvate local.'));
@@ -487,23 +478,13 @@ export async function renderSettings(ctx, main, token, isCurrentRender) {
           : button('Salvează pachetul', act(() => exportPack(ctx, record)), 'button secondary'),
         button('Elimină', () => confirmRemove(ctx, record), 'button danger'))));
   }
-  main.append(el('div', { class: 'settings-grid' }, backup, install, privacy, reset, packs));
+  const appearance = el('section', { class: 'settings-card' }, el('h2', {}, icon('settings', 19), 'Aspect'), themeControl());
+  main.append(el('div', { class: 'settings-grid' }, tourSettings(act(ctx.onReplayTour), 'Studio', 'https://andregit7.github.io/radio/studio/'), backup, install, appearance, privacy, reset, packs));
 
   getMeta('lastExportAt', 0).then(lastExport => {
     if (isCurrentRender(token)) lastExportValue.textContent = dateLabel(lastExport);
   }).catch(() => {
     if (isCurrentRender(token)) lastExportValue.textContent = dateLabel(0);
-  });
-  activeBuildId().then(currentBuild => {
-    if (!isCurrentRender(token)) return;
-    buildValue.textContent = currentBuild?.state === 'known' ? currentBuild.buildId
-      : currentBuild?.state === 'uncontrolled' ? 'Neactivat încă (reîncarcă pagina)'
-        : 'Se inițializează';
-  }).catch(() => {});
-  latestRelease().then(latest => {
-    if (isCurrentRender(token)) latestValue.textContent = latest?.buildId || 'Nu poate fi verificat';
-  }).catch(() => {
-    if (isCurrentRender(token)) latestValue.textContent = 'Nu poate fi verificat';
   });
   refreshDefaultPack(state).then(packManifest => {
     if (isCurrentRender(token)) latestPackValue.textContent = packManifest ? `versiunea ${packManifest.revision}` : 'Nu poate fi verificat';

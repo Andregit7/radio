@@ -40,7 +40,7 @@ export function renderLibrary(ctx, main) {
   const { state, registerCleanup, onPickPack, onLoadStarter, onExportFull } = ctx;
   const record = activePack(state);
   const offer = defaultPackOffer(ctx);
-  main.append(heading('Biblioteca mea', null, button([icon('plus', 17), 'Importă pachet'], () => onPickPack())));
+  main.append(heading('Biblioteca mea', null, button([icon('plus', 17), 'Importă pachet'], () => onPickPack(), 'button', { 'data-tour-target': 'import-pack' })));
   if (/FBAN|FBAV|Instagram|Discord|; wv\)/i.test(navigator.userAgent)) {
     main.append(el('div', { class: 'embedded-banner' },
       el('span', {}, 'Pentru instalare și date păstrate în același loc, deschide RadioEasy în Safari sau Chrome.'),

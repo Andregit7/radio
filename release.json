@@ -1,7 +1,7 @@
 {
   "app": "radioeasy-study",
   "version": "1.0.3",
-  "buildId": "f8e8ea088636",
+  "buildId": "0931b1a8756c",
   "files": [
     {
       "path": ".nojekyll",
@@ -45,8 +45,8 @@
     },
     {
       "path": "js/app.js",
-      "bytes": 8392,
-      "sha256": "20350a9615f20dff7b7d6b4ac92d306aa461cd0c29f2d461ba6ba2aa0cadc655"
+      "bytes": 8721,
+      "sha256": "b7b18bf1584a74a23f3dd7df6798e4406ceeab4ba26f950426a5a62a9b9e2689"
     },
     {
       "path": "js/appearance.js",
@@ -94,6 +94,11 @@
       "sha256": "22546a41835e6b96b736c0dcd4c379b007f016c0760ccf5d803ced778da3fe7e"
     },
     {
+      "path": "js/onboarding.js",
+      "bytes": 13670,
+      "sha256": "e0055c924c89ba6ef4718e61faa6c2612fb24148d52037755bc86b2b21ccbe23"
+    },
+    {
       "path": "js/pack-compat.js",
       "bytes": 6823,
       "sha256": "fc35c0cb34ec84ea0fa00763c6e9fff8ccfa65908583b7aef5d7af9588057c3f"
@@ -109,14 +114,19 @@
       "sha256": "385a76cd12774c8e3ab5b4e277a480fec404d896cc9a401b0973e746c19110a9"
     },
     {
+      "path": "js/settings-common.js",
+      "bytes": 3442,
+      "sha256": "a065ccf8d8fb896a2c63e0aefd56143ad2c661f88694f25d4a4b009fdcbf6f98"
+    },
+    {
       "path": "js/storage.js",
       "bytes": 36898,
       "sha256": "35ca9ea698d32529cc5b0ce8e909d8047886ac85252a79e16bc35a1977ed89b9"
     },
     {
       "path": "js/study-library.js",
-      "bytes": 15541,
-      "sha256": "94e8a8e138603a1ee265d6250c1df053da9f85c763e1b56cea6362441525f239"
+      "bytes": 15590,
+      "sha256": "7416c180d802bfc34db919e4ff61de2ed389470faa0a355093f9df94119657ea"
     },
     {
       "path": "js/study-practice.js",
@@ -125,8 +135,8 @@
     },
     {
       "path": "js/study-settings.js",
-      "bytes": 27004,
-      "sha256": "9a9db1e8531aecda725b5927dc95535fee14ca840f1dc5e46c1d41cc84d7dce6"
+      "bytes": 25794,
+      "sha256": "1d1170af5c9fd9477133c36eaa2274f891773262e922316d03f5e8ff4864beb5"
     },
     {
       "path": "js/study-state.js",
@@ -135,8 +145,8 @@
     },
     {
       "path": "js/study-ui.js",
-      "bytes": 12814,
-      "sha256": "0bafddddfb019120247668aa703af5d8f2aa1c6fb62c0d9f68932a0d16f4b533"
+      "bytes": 12973,
+      "sha256": "4e0bf27e1de793f1fba7fdbb507c83a4a2e490d094a83256da18fb57f728e99d"
     },
     {
       "path": "js/sw-client.js",
@@ -160,14 +170,14 @@
     },
     {
       "path": "styles.css",
-      "bytes": 78937,
-      "sha256": "97ba21d25ebe7f2846b83504c0cbdab3da7c461cc438d6702302938b804d9b50"
+      "bytes": 80408,
+      "sha256": "04eeef583b0bf14175a97cf4cc0bc11a02e38edc6fbaa74ef219ee0af697ddee"
     },
     {
       "path": "sw.js",
-      "bytes": 2653,
-      "sha256": "cfa1fdbd17c8a70a5566b9e2560b48bdb35b64115667ad05a28f9239ee278873"
+      "bytes": 2700,
+      "sha256": "3168642e42f4685e77dbc48a3b5e6c4d7e7daeb875268d81602195b3b9c3633f"
     }
   ],
-  "totalBytes": 385205
+  "totalBytes": 403162
 }

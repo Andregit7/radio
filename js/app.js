@@ -3,6 +3,7 @@ import { openDatabase, assetBlob, getMeta, setMeta, writeSession, readSession } 
 import { el, button, toast, closeDialogs } from './dom.js';
 import { initAppearance } from './appearance.js';
 import { DEFAULT_INTERPRETATION_TARGET, availableExercises, validInterpretationTarget } from './exercises.js';
+import { createTour, studyTour } from './onboarding.js';
 import { createSwUpdater } from './sw-client.js';
 import {
   createStudyState, act, friendlyError, sessionProblem, reconcileSession, sameSessionContent,
@@ -19,6 +20,7 @@ import {
 } from './study-settings.js';
 
 const state = createStudyState();
+const tour = createTour({ app: 'study', steps: studyTour });
 const packJobs = createPackJobs({
   onBlocked: () => toast('Așteaptă finalizarea operației curente.', true),
 });
@@ -64,6 +66,11 @@ const ctx = {
   onOfferDefaultPack: manifest => offerDefaultPack(ctx, manifest),
   onCheckForUpdates: () => checkForUpdates(ctx),
   onActivateUpdate: () => sw.activateUpdate(),
+  onReplayTour: async () => {
+    history.pushState(null, '', '#library');
+    await render();
+    tour.start();
+  },
 };
 
 async function render() {
@@ -136,6 +143,7 @@ async function boot() {
   }
   await render();
   sw.setupOffline();
+  if (!state.packs.length && !state.session && state.route === 'library') tour.maybeStart();
   refreshDefaultPack(state).then(manifest => {
     if (manifest && (state.route === 'library' || state.route === 'settings')) return render();
     return undefined;

@@ -4,6 +4,8 @@ import { caseCount, matches } from './lib/core.js';
 import { requireThat } from './lib/schema.js';
 import { createSwUpdater } from './lib/sw-client.js';
 import { annotationWorkbench } from './annotation-workbench.js';
+import { createTour, studioTour, editorTour } from './lib/onboarding.js';
+import { studioSettings } from './studio-settings.js';
 import { studioLanding, studioWorkspaceHeader } from './landing.js';
 import { createSaveQueue, createUndoHistory } from './save-queue.js';
 import {
@@ -27,6 +29,12 @@ let updateChecking = false;
 let courseChecking = false;
 let saveMessage = 'Salvat local';
 let workbench = null;
+let showSettings = false;
+let installPrompt = null;
+const workspaceTour = createTour({ app: 'studio', phase: 'editor', steps: editorTour });
+const mainTour = createTour({ app: 'studio', steps: studioTour, onEnd: result => {
+  if (result === 'completed') workspaceTour.reset();
+} });
 
 function status(message) {
   saveMessage = message;
@@ -317,7 +325,7 @@ function sidebarNav() {
     if (ctx.tab !== 'case') { ctx.tab = 'case'; editorPreferences.caseListOpen = true; render(); return; }
     editorPreferences.caseListOpen = !caseListOpen;
     renderSidebarNav();
-  }, `studio-section-button${ctx.tab === 'case' ? ' active' : ''}`, { 'aria-expanded': String(caseListOpen), 'aria-controls': caseListOpen ? 'studio-case-list' : null });
+  }, `studio-section-button${ctx.tab === 'case' ? ' active' : ''}`, { 'data-tour-target': 'editor-cases', 'aria-expanded': String(caseListOpen), 'aria-controls': caseListOpen ? 'studio-case-list' : null });
   const sections = [['catalogue', 'Diagnostice', 'search'], ['curriculum', 'Programă', 'exam']];
   const caseSearch = ctx.draft.pack.cases.length > 6
     ? el('input', {
@@ -340,7 +348,7 @@ function sidebarNav() {
         groupedCaseList()) : null),
     ...sections.map(([id, label, name]) => button([icon(name, 16), el('span', { class: 'studio-section-label' }, label)],
       () => { if (ctx.tab !== id && ctx.canLeaveCase()) { ctx.tab = id; render(); } },
-      `studio-section-button${ctx.tab === id ? ' active' : ''}`, { 'aria-current': ctx.tab === id ? 'page' : null })));
+      `studio-section-button${ctx.tab === id ? ' active' : ''}`, { 'data-tour-target': `editor-${id}`, 'aria-current': ctx.tab === id ? 'page' : null })));
 }
 
 function renderSidebarNav() {
@@ -398,6 +406,17 @@ function render() {
   captureScroll(root);
   workbench?.destroy();
   workbench = null;
+  if (showSettings) {
+    root.replaceChildren(studioSettings({
+      onBack: () => { showSettings = false; render(); (/** @type {HTMLElement | null} */ (document.querySelector('[data-tour-target="settings"]')))?.focus(); },
+      onReplay: () => { showSettings = false; render(); mainTour.start(); },
+      onUpdate: act(checkForUpdates), onRefresh: act(() => sw.forceRefresh()),
+      updateChecking: updateChecking || courseChecking, updateLabel: updateCheckLabel(),
+      officialPack: ctx.officialPack?.pack, prompt: installPrompt,
+      onInstall: act(async () => { if (!installPrompt) return; await installPrompt.prompt(); installPrompt = null; render(); }),
+    }));
+    return;
+  }
   if (ctx.showStudioMenu || !ctx.draft) {
     root.replaceChildren(studioLanding({
       drafts: ctx.drafts,
@@ -412,6 +431,7 @@ function render() {
       onDeleteDraft: act(entry => ctx.actions.deleteDraft(entry)),
       onExport: act(() => ctx.actions.exportDraft()),
       onUpdate: act(checkForUpdates),
+      onSettings: () => { showSettings = true; render(); document.getElementById('studio-main').focus(); },
       updateChecking,
       updateLabel: updateCheckLabel(),
     }));
@@ -457,6 +477,7 @@ function render() {
   restoreScroll(root);
   workbench?.restoreScroll();
   applyPendingFocus();
+  if (mainTour.result === 'completed') workspaceTour.maybeStart();
 }
 
 async function boot() {
@@ -476,7 +497,15 @@ async function boot() {
   ctx.selectedDraftId = records.find(row => row.id === id)?.id ?? records.reduce((last, row) => (!last || row.updatedAt > last.updatedAt ? row : last), null)?.id ?? null;
   render();
   sw.setupOffline();
+  if (!ctx.drafts.length && !ctx.officialPack) mainTour.maybeStart();
 }
+
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  installPrompt = event;
+  if (showSettings) render();
+});
+window.addEventListener('appinstalled', () => { installPrompt = null; if (showSettings) render(); });
 
 document.getElementById('open-pack').addEventListener('change', act(async event => {
   const input = /** @type {HTMLInputElement} */ (event.target);

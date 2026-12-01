@@ -1084,3 +1084,17 @@ button.nav-item:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
 .credits-intro { font-size:13px; line-height:1.8; color:var(--muted); }
 
 @media(max-width:760px){.viewer-layer-switch select{font-size:16px}}
+
+/* Guided onboarding: native modal focus/inertness, live spotlight and responsive card. */
+.tour-dialog{position:fixed;inset:0;margin:0;width:100%;height:100%;max-width:none;max-height:none;padding:0;border:0;border-radius:0;background:transparent;overflow:hidden;box-shadow:none;color:var(--ink)}
+.tour-dialog::backdrop{background:transparent;backdrop-filter:none}
+.tour-dialog:has(.tour-spotlight[hidden]){background:rgba(12,21,26,.76)}
+.tour-spotlight{position:absolute;background:transparent;border:2px solid #fff;border-radius:10px;box-shadow:0 0 0 150vmax rgba(12,21,26,.76),0 0 0 5px var(--teal);padding:0;cursor:pointer;z-index:0}
+.tour-panel{position:absolute;z-index:1;width:min(410px,calc(100% - 16px));max-height:calc(100% - 16px);overflow:auto;background:var(--white);border:1px solid var(--line);border-radius:16px;padding:clamp(16px,4vw,25px);box-shadow:0 12px 48px #0005;overscroll-behavior:contain}
+.tour-counter{font-size:12px;font-weight:600;color:var(--teal);margin-bottom:10px}
+.tour-panel h2{font-size:22px;line-height:1.2;margin-bottom:12px;outline:none}
+.tour-description{font-size:15px;line-height:1.6;color:var(--ink)}
+.tour-fallback,.tour-reminder{font-size:12px;line-height:1.5;margin-top:12px;color:var(--muted)}
+.tour-reminder{border-top:1px solid var(--line);padding-top:12px}
+.tour-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:18px}
+.tour-actions .button{min-height:44px;flex:1 1 auto;justify-content:center}
