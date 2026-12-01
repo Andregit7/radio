@@ -2,6 +2,11 @@
 // by the browser, never by downloaded code. All limits apply before AND after inflate.
 import { LIMITS, ARCHIVE_LIMIT_LABEL, requireThat, safePath } from './schema.js';
 const encoder=new TextEncoder();
+// The full backup adds a ten-character folder to a portable pack path.
+// Validate the embedded path against the same limit, not the combined name.
+function safeArchivePath(name) {
+  return safePath(name) || (/^packs\/[0-9]{3}\//.test(name) && safePath(name.slice(10)));
+}
 const table=Uint32Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++) n=(n&1)?0xedb88320^(n>>>1):n>>>1;return n>>>0;});
 export function crc32(bytes, previous=0) { let crc=previous^0xffffffff; for(const b of bytes) crc=table[(crc^b)&255]^(crc>>>8); return (crc^0xffffffff)>>>0; }
 
@@ -24,7 +29,7 @@ function scanZip(buffer) {
     const name=decoder.decode(bytes.subarray(p+46,p+46+nameLength));
     const directory=name.endsWith('/');
     const base=directory?name.slice(0,-1):name;
-    requireThat(safePath(base) && !names.has(name.toLowerCase()),'Cale ZIP nesigură sau duplicată.'); names.add(name.toLowerCase());
+    requireThat(safeArchivePath(base) && !names.has(name.toLowerCase()),'Cale ZIP nesigură sau duplicată.'); names.add(name.toLowerCase());
     requireThat(directory || /(^|\/)(pack\.json|questions\.json|backup\.json)$/.test(name) || /(^|\/)images\/.+\.(png|jpe?g)$/i.test(name),'Tip de fișier nepermis în arhivă.');
     requireThat(original<=LIMITS.entry && compressed<=LIMITS.archive && local+30<=offset,'Intrare ZIP prea mare sau invalidă.');
     total+=original;requireThat(total<=LIMITS.total,'Conținutul dezarhivat depășește 64 MiB.');
@@ -86,7 +91,7 @@ export async function writeZip(files,onProgress=_p=>{}) {
   const chunks=[],central=[];let offset=0,total=0;
   const names=new Set();
   for(const file of files){
-    requireThat(safePath(file.name) && !names.has(file.name.toLowerCase()),'Cale de export invalidă.');names.add(file.name.toLowerCase());
+    requireThat(safeArchivePath(file.name) && !names.has(file.name.toLowerCase()),'Cale de export invalidă.');names.add(file.name.toLowerCase());
     const data=file.data instanceof Blob ? new Uint8Array(await file.data.arrayBuffer()) : file.data instanceof Uint8Array ? file.data : encoder.encode(file.data);
     requireThat(data.length<=LIMITS.entry,'Fișier prea mare pentru export.');total+=data.length;requireThat(total<=LIMITS.total,'Backup prea mare; exportă pachetele separat.');
     const name=encoder.encode(file.name),crc=crc32(data),header=new Uint8Array(30+name.length),v=new DataView(header.buffer);

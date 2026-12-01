@@ -38,7 +38,7 @@ export function createStudioActions(ctx) {
     mutate();
     ctx.changed();
     try {
-      await ctx.saveQueue.saveNow(draft.id);
+      await ctx.saveQueue.saveNow(draft.id, { throughGeneration: ctx.saveQueue.snapshotDirty(draft.id) });
     } catch (error) {
       draft.pack = backup.pack;
       draft.files = backup.files;

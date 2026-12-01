@@ -68,9 +68,12 @@ export function createSaveQueue({
     }, delayMs);
   }
 
-  async function saveNow(id, { force = false } = {}) {
+  // By default drain all edits. An immediate mutation instead waits only for
+  // its own generation; a failure in a later autosave must not undo it.
+  async function saveNow(id, { force = false, throughGeneration = Infinity } = {}) {
     if (!id) return;
     const state = stateFor(id);
+    if (state.committed >= throughGeneration) return;
     const project = getProject(id);
     clearTimeout(state.timer);
     if (!project) {
@@ -81,7 +84,8 @@ export function createSaveQueue({
     if (state.inFlight) {
       await state.inFlight;
       if (state.committed >= state.dirty) return;
-      return saveNow(id, { force });
+      if (state.committed >= throughGeneration) { scheduleSave(id, state); return; }
+      return saveNow(id, { force, throughGeneration });
     }
     if (state.committed >= state.dirty) return;
     const generation = state.dirty;
@@ -101,7 +105,10 @@ export function createSaveQueue({
     catch (error) { failed = error; }
     finally { state.inFlight = null; }
     if (failed) throw failed;
-    if (!state.deleted && state.committed < state.dirty) await saveNow(id, { force });
+    if (!state.deleted && state.committed < state.dirty) {
+      if (state.committed >= throughGeneration) scheduleSave(id, state);
+      else await saveNow(id, { force, throughGeneration });
+    }
   }
 
   async function flushSaves(id) {
