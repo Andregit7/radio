@@ -16,7 +16,7 @@ const server=http.createServer(async(req,res)=>{
     const base=previewAsset?studyRoot:root,target=path.resolve(base,relative);
     if(target!==base && !target.startsWith(base+path.sep)){res.writeHead(403);res.end();return;}
     const info=await stat(target);if(!info.isFile()){res.writeHead(404);res.end();return;}
-    const bytes=await readFile(target);res.writeHead(200,{'Content-Type':mime[path.extname(target)] || 'application/octet-stream','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Content-Length':bytes.length});res.end(req.method==='HEAD'?undefined:bytes);
+    const bytes=await readFile(target);res.writeHead(200,{'Content-Type':mime[path.extname(target).toLowerCase()] || 'application/octet-stream','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Content-Length':bytes.length});res.end(req.method==='HEAD'?undefined:bytes);
   }catch{res.writeHead(404,{'Content-Type':'text/plain'});res.end('Not found');}
 });
 server.listen(port,'127.0.0.1',()=>console.log(`Local: http://127.0.0.1:${port}/`));

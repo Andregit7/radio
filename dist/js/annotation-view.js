@@ -244,13 +244,13 @@ export function raiseAnnotations(nodes, isSelected) {
     }
     next = node;
   }
-  if (focused !== document.activeElement && nodes.includes(focused)) focused.focus({ preventScroll: true });
+  if (focused !== document.activeElement && nodes.includes(focused)) /** @type {HTMLElement} */ (focused).focus({ preventScroll: true });
 }
 
 function points(row) { return row.points.map(point => point.map(value => value * 1000).join(',')).join(' '); }
 
 function patternNode(svg, colour, pattern, id) {
-  const existing = svg.querySelector(`#${id}`);
+  const existing = svg.getElementById ? svg.getElementById(id) : svg.querySelector?.(`#${id}`);
   if (existing) return;
   const tile = 12, defs = svg.querySelector('defs') || svg.appendChild(node('defs'));
   const fill = node('pattern');
@@ -266,7 +266,7 @@ function patternNode(svg, colour, pattern, id) {
 
 function markerNode(svg, colour, prefix, strokeWidth) {
   const id = `${prefix}-arrow-${colour.replace('#', '')}-${String(strokeWidth).replace('.', '-')}`;
-  if (svg.querySelector(`#${id}`)) return id;
+  if (svg.getElementById ? svg.getElementById(id) : svg.querySelector?.(`#${id}`)) return id;
   const defs = svg.querySelector('defs') || svg.appendChild(node('defs'));
   const marker = node('marker');
   const size = 7 * Math.sqrt(DEFAULT_LINE_WIDTH / strokeWidth);
@@ -276,6 +276,7 @@ function markerNode(svg, colour, prefix, strokeWidth) {
   return id;
 }
 
+/** @returns {[string, Record<string, any>]} */
 function geometry(row) {
   if (row.shape === 'ellipse') return ['ellipse', { cx: row.cx * 1000, cy: row.cy * 1000, rx: row.rx * 1000, ry: row.ry * 1000 }];
   if (row.shape === 'rect') return ['rect', { x: row.x * 1000, y: row.y * 1000, width: row.width * 1000, height: row.height * 1000 }];

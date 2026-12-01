@@ -245,3 +245,9 @@
     white-space: normal;
   }
 }
+
+.studio-settings-page{max-width:980px;width:100%;margin:0 auto;padding:clamp(16px,5vw,56px);min-height:100dvh}
+.studio-settings-page .settings-card{min-width:0}
+.studio-settings-page .detail-row strong{overflow-wrap:anywhere;text-align:right}
+.studio-settings-page .theme-control{margin-bottom:16px}
+@media(max-width:700px){.studio-settings-page .settings-grid{grid-template-columns:1fr}.studio-settings-page .page-head{align-items:flex-start;gap:12px}.studio-settings-page h1{font-size:30px}}

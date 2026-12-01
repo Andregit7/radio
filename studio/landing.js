@@ -14,7 +14,7 @@ function draftSourceLabel(source){
 function packChoice(title,detail,onChoose){
   return button([
     icon('book',18),
-    el('span',{},el('strong',{},title || 'Pachet fara titlu'),el('small',{},detail)),
+    el('span',{},el('strong',{},title || 'Pachet fără titlu'),el('small',{},detail)),
     icon('chevron',15),
   ],onChoose,'studio-draft-choice');
 }
@@ -25,7 +25,7 @@ function chooseDraft(drafts,activeId,onOpenDraft,onDeleteDraft){
       dialog.close();
       return onOpenDraft(draft.id);
     }),
-    onDeleteDraft?button(icon('trash',16),()=>onDeleteDraft(draft),'icon-button studio-draft-delete',{'aria-label':`Șterge pachetul ${draft.title || ''}`,title:'Șterge pachetul'}):null)));
+    onDeleteDraft?button(icon('trash',16),()=>onDeleteDraft(draft,dialog),'icon-button studio-draft-delete',{'aria-label':`Șterge pachetul ${draft.title || ''}`,title:'Șterge pachetul'}):null)));
   const dialog=modal('Pachete salvate',list,[button('Înapoi',()=>dialog.close(),'button secondary')]);
 }
 
@@ -38,22 +38,23 @@ export function chooseBackupPack(packs,onChoose){
   const dialog=modal('Alege pachetul din backup',list,[button('Renunță',()=>dialog.close(),'button secondary')]);
 }
 
-export function studioLanding({drafts,activeId,onNew,onOpenZip,onOpenDraft,onDeleteDraft,onExport,onUpdate,updateChecking,updateLabel,
+export function studioLanding({drafts,activeId,onNew,onOpenZip,onOpenDraft,onDeleteDraft,onExport,onUpdate,updateChecking,updateLabel,onSettings,
   officialPack,onDownloadCourse,onCopyCourse,courseChecking}){
   const active=drafts.find(row=>row.id===activeId);
-  const saved=drafts.length?button([icon('book',18),'Pachete salvate'],()=>chooseDraft(drafts,activeId,onOpenDraft,onDeleteDraft),'button secondary'):null;
-  return el('main',{class:'studio-landing'},
+  const saved=drafts.length?button([icon('book',18),'Pachete salvate'],()=>chooseDraft(drafts,activeId,onOpenDraft,onDeleteDraft),'button secondary',{'data-tour-target':'saved'}):null;
+  return el('main', { class: 'studio-landing', id: 'studio-main', tabindex: '-1' },
     el('section',{class:'studio-launch-card','aria-labelledby':'studio-launch-title'},
       el('div',{class:'studio-launch-brand'},
         el('img',{src:'./icons/icon.svg',alt:'',width:56,height:56}),
         el('h1',{id:'studio-launch-title'},'RadioEasy Studio')),
       el('div',{class:'studio-launch-actions'},
-        button([icon('plus',18),'Pachet nou'],onNew),
-        button([icon('upload',18),'Deschide ZIP'],onOpenZip,'button secondary'),
+        button([icon('plus',18),'Pachet nou'],onNew,'button',{'data-tour-target':'new'}),
+        button([icon('upload',18),'Deschide ZIP'],onOpenZip,'button secondary',{'data-tour-target':'open'}),
         saved,
-        button([icon('download',18),'Validează și exportă'],onExport,'button secondary',{disabled:!active,'aria-describedby':'studio-launch-pack'}),
-        button([icon('refresh',18),el('span',{'aria-live':'polite'},updateLabel)],onUpdate,'button secondary update-check',{disabled:updateChecking||courseChecking})),
-      el('section',{class:'studio-course-pack','aria-labelledby':'studio-course-title'},
+        button([icon('download',18),'Validează și exportă'],onExport,'button secondary',{disabled:!active,'aria-describedby':'studio-launch-pack','data-tour-target':'export'}),
+        button([icon('refresh',18),el('span',{'aria-live':'polite'},updateLabel)],onUpdate,'button secondary update-check',{disabled:updateChecking||courseChecking}),
+        button([icon('settings',18),'Date & setări'],onSettings,'button secondary',{'data-tour-target':'settings'})),
+      el('section',{class:'studio-course-pack','aria-labelledby':'studio-course-title','data-tour-target':'course'},
         el('div',{},el('h2',{id:'studio-course-title'},'Pachet de curs oficial'),
           officialPack?el('p',{},`${officialPack.title} · v${officialPack.revision}`):null),
         button(officialPack?[icon('plus',16),'Creează o copie editabilă']:[icon('download',16),'Descarcă pachetul de curs'],
@@ -68,7 +69,7 @@ export function studioLanding({drafts,activeId,onNew,onOpenZip,onOpenDraft,onDel
 
 export function studioWorkspaceHeader({title,source,onMenu,status}){
   return el('header',{class:'studio-workspace-header'},
-    button([icon('back',16),'Meniu'],onMenu,'button secondary'),
+    button([icon('back',16),'Meniu'],onMenu,'button secondary',{'data-tour-target':'editor-menu'}),
     el('div',{class:'studio-workspace-pack'},
       el('strong',{title},title || 'Pachet fără titlu'),
       source?el('span',{class:'studio-workspace-source'},draftSourceLabel(source)):null,

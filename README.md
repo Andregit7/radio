@@ -10,6 +10,19 @@ Two static web apps with no accounts, no backend and no fees. The source is the 
 
 The product UI is Romanian. Labels quoted in these docs keep their Romanian spelling, with an English gloss on first use.
 
+## Start here: Study versus Studio
+
+Study is a reader and practice app, not an editor. Studio is the editor. On an empty installation, each app offers a guided tour; skip or replay it from `Date & setări` (Data & settings). Studio also introduces its editor when the first editable pack is opened after the main tour. The spotlight advances the tour without executing the highlighted command.
+
+To change an interpretation:
+
+1. Open a ZIP, create a pack, or make an editable copy of the official course in Studio.
+2. Edit the cases and wait for local autosave to finish. Changes remain in the current browser's Studio draft; nothing is uploaded or synchronized into Study.
+3. Choose `Validează și exportă` (Validate and export), resolve validation errors and download the ZIP.
+4. Open Study, go to `Bibliotecă` (Library), and import the ZIP. Select that installation to read the edited material. The official course stays separate.
+
+Both apps expose the active build, latest build available from their host, course revision, update/repair controls, installation guidance and appearance in `Date & setări`. Study additionally offers learning backups, restoration and progress reset. Browser storage may be removed; keep external exports.
+
 ## Exercises
 
 The same options are available in `Recapitulare` (Review) and `Simulare` (Mock exam).
@@ -21,7 +34,7 @@ Review reveals the reference after each case. Mock exams reveal references after
 
 ## Running locally
 
-Node.js 20+ is required for the development server. Students using the hosted app do not need Node.js.
+Node.js 20+ is the application tooling minimum declared in `package.json`; use Node.js 22+ for the full verification toolchain and native CDP drivers (and satisfy the pinned development dependencies). Students using the hosted app do not need Node.js. Install development dependencies with `npm ci` before running lint/typecheck.
 
 From this directory:
 
@@ -40,6 +53,30 @@ node tools/serve.mjs --studio
 Open `http://127.0.0.1:4174/` for Studio. On Windows you can run `start-studio.cmd`.
 
 The distinct ports separate the origins and storage of the two apps. The servers listen only on the local interface. Do not open the HTML files directly over `file://`: modules, IndexedDB and Service Worker need a proper web origin.
+
+## Private release preview (before publishing)
+
+Development servers read the editable source directories; preview reads a verified, immutable snapshot of the exact staged release. It reproduces the Pages path layout on a single loopback origin:
+
+```powershell
+npm run prepare:studio
+npm test
+npm run check
+npm run release
+npm run check:release
+npm run preview
+```
+
+Stop if any command fails. Preview checks both releases against the source and refuses stale, missing or damaged releases. It prints both build IDs and opens the default browser at:
+
+- Study: `http://127.0.0.1:4183/radio/`
+- Studio: `http://127.0.0.1:4183/radio/studio/`
+
+Use `npm run preview -- --no-open` to open the URLs yourself in a dedicated QA profile. Use `--port=4185` if the default port is busy (a different port also means a different storage origin). Stop with Ctrl+C. After editing and rebuilding, restart preview: a running preview deliberately keeps the previous verified snapshot. The local server cannot deploy, write or proxy requests. It does not expose source tools, dependencies, course files or private data. The apps can still read the public official course feed; use a manual ZIP import to test a local course revision. The separate `npm run publish:pack -- "path/to/export.study.zip" --preview` workflow stages local course assets for the dev servers, not this release preview.
+
+The preview origin is different from both production and the two dev servers. Study and Studio share the preview origin, as on Pages; their databases and scoped worker caches are separate, but the path is not a security or storage boundary. Companion-app links in settings stay inside this preview. A service worker may still control an old local build after restarting; compare `Build activ` with the printed ID and use `Verifică actualizări` or `Reîncarcă forțat` in `Date & setări` if needed. Do not clear the public origin's data while testing.
+
+Run `npm run regress:preview` after generating the release for an isolated native Chrome check of the nested scopes, settings links and build IDs. It launches its own private test server/profile, independent of the interactive preview. Use `CHROME_PATH` if required. See [verification](docs/verification.md) for the full matrix.
 
 ## First pack
 
@@ -60,32 +97,33 @@ The course-material extraction utilities are kept separate from the public code.
 ## Checks
 
 ```text
+npm run prepare:studio
 npm test
 npm run check
-npm run verify
-npm run prepare:studio
 npm run release
+npm run check:release
+npm run verify
 ```
 
 The Node tests cover Romanian filtering, review scheduling, data validation, ZIP import/export, self-assessments, session transitions and compatibility with legacy study packs. The test archives include directory traversal, duplicate names, active files, overlaps, oversized entries and bad CRC. If the original pack is absent, the separate test over the built pack is skipped.
 
 For browser integration tests, start Study and open `http://127.0.0.1:4173/checks.html`. These tests use a temporary IndexedDB database, separate from study data. They cover transactions, restore without duplication, the ZIP worker, per-note self-assessment and annotation geometry. Generated static releases exclude these auxiliary files. The last local run and the additional Study/Studio smoke flow are recorded in `docs/browser-checks.json`.
 
-**Verification status:** run `npm test`, `npm run check` and `npm run verify` — the last writes the current numbers into `verification-results.json`. Do not quote a count from this file; regenerate it. Browser integration checks must be repeated after any change to the app; current evidence for the released build IDs is kept in `docs/browser-checks.json`. Installation on the four platforms, airplane-mode startup and measurements on a modest phone remain to be done.
+**Verification status:** regenerate `verification-results.json` with `npm run verify`; it runs Node tests and source checks, not the native browser suites. Historical `docs/browser-checks.json` is evidence only for its recorded build IDs. Repeat the maintained native suites and manual checklist on the candidate. Never infer physical-device validation from desktop viewport emulation.
 
 The manual checklist is in `docs/verification.md`.
 
 ## Release and GitHub Pages
 
-`npm run release` prepares `releases/study-site/` and `releases/studio-site/` separately. Neither contains the course pack or user data. The files are buildless; no npm install or external services are needed to publish.
+`npm run release` first synchronizes the authoritative shared Study modules, then prepares `releases/study-site/` and `releases/studio-site/` separately. Neither contains the course pack or user data. The files are buildless; no npm install or external services are needed to publish.
 
-Use `npm run deploy -- --studio-only` to publish the staged Studio build on its own. The command writes only to `studio/` on the Pages branch.
+After automated checks and private acceptance, stop the preview and run `npm run deploy -- --dry-run` to verify the publication payload without changing Pages. Only then run `npm run deploy` to publish both sites. Use `npm run deploy -- --studio-only` to publish the staged Studio build on its own. The command writes only to `studio/` on the Pages branch.
 
 To publish on GitHub Pages, put the contents of the release directory at the root of a public repository or in the `docs/` directory, then configure Pages for that branch/directory. All paths are relative, including `start_url`, `scope`, the modules and the app images, so it also works under `/<repository>/`.
 
 For real isolation between the two apps, use different origins. Two Pages repositories under the same owner usually share the `owner.github.io` origin; two paths are not a security boundary for IndexedDB. You can use different owners/organizations, with no paid domains.
 
-The source branch excludes course ZIPs and private preview files. Publish the selected course pack separately to the Pages branch. The MIT licence covers the program.
+The source branch excludes course ZIPs and generated course-preview assets. Publish the selected course pack separately to the Pages branch. The MIT licence covers the program.
 
 ### Publish a new course-pack revision
 

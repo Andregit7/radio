@@ -46,18 +46,27 @@ A manual import therefore stays personal even when its bytes match the published
 
 The JSON backup keeps `progress` and `selfAssessments`, including any legacy exercise records. Interpretation records can include `scores` for individual notes. Restore keeps the record with the most recent attempt date and merges bookmarks without duplication. The full backup validates all data before the common transaction.
 
-`meta` also holds device state that a learning backup never includes: `activeId`, `lastExportAt` and the viewer's `viewerMode` (`fit` or `fill`). A mode switch is reported through the viewer option, written by the application once, and passed to every viewer call site. `Resetează progresul` (Reset progress) in `Date & instalare` (Date & installation) asks for confirmation, then deletes only `progress`, `selfAssessments`, `visited` and `session`, in one transaction. Installed packs and their images, bookmarks, `activeId`, `viewerMode` and `lastExportAt` survive the reset; the in-memory state and the settings view are reloaded afterwards, and the deleted learning data can be recovered only from a backup.
+`meta` also holds device state that a learning backup never includes: `activeId`, `lastExportAt` and the viewer's `viewerMode` (`fit` or `fill`). A mode switch is reported through the viewer option, written by the application once, and passed to every viewer call site. `Resetează progresul` (Reset progress) in `Date & setări` (Data & settings) asks for confirmation, then deletes only `progress`, `selfAssessments`, `visited` and `session`, in one transaction. Installed packs and their images, bookmarks, `activeId`, `viewerMode` and `lastExportAt` survive the reset; the in-memory state and the settings view are reloaded afterwards, and the deleted learning data can be recovered only from a backup.
 
-This version is intended for use in a single active window per application. Simultaneous progress updates in several tabs have no event-level conflict resolution yet.
+Multi-tab safety is enforced at the storage boundary: learning collections apply per-key updates inside read-write transactions, pack installs/removals guard against stale tokens, and session writes require a matching durable revision so an older tab cannot resurrect a cleared session or overwrite newer progress.
 
 ## Offline and updates
 
 The Service Worker stores the explicit list of application files atomically. Imported material is in IndexedDB, separate from the cache. The distribution uses a cache identifier computed from content, so an incomplete version does not replace the active cache. Both workers honor an explicit `ACTIVATE_UPDATE` message and call `skipWaiting()`; the package version alone is never the update signal.
 
-The update check compares the published `release.json` build hash with the active shell-cache build hash. A difference forces a fresh worker registration with that build hash, bypassing stale HTTP/CDN copies of `sw.js`. If the new worker installs, it waits and is activated explicitly. If installation or activation fails, the application unregisters the worker and reloads from the network; IndexedDB is untouched. Settings exposes the active and published build IDs plus a manual forced-reload repair action.
+The update check compares the published `release.json` build id with the id reported by the controlling worker, falling back to the in-scope `release.json`. Registration always uses the stable scoped `./sw.js`; no build hash is placed in the URL. A new worker waits and is activated explicitly. When the published shell differs but no waiting worker exists, Settings offers a forced reload that clears the scoped shell caches and unregisters the worker; IndexedDB is untouched. Settings exposes the active and published build IDs plus the manual repair action.
 
 Both apps also compare the GitHub course revision with their installed official revision. The course and app shell have independent releases. Updating the course replaces only the official material stored by that app.
 
 Study asks explicitly to activate an update and does not activate it from its own unfinished session. It does not delete IndexedDB on activation. It clears only its own caches, with the prefix of its own origin/paths. Studio saves the local draft before activation and uses the same recovery path.
 
 The initial start and the import of a pack received online require the files to be already downloaded. Afterwards, studying, tests, editing and export rely on local data. The browser and the user can delete storage; external backups are required.
+
+### Guided onboarding
+
+Study and Studio use the mirrored `onboarding.js` and `settings-common.js` modules. Tour completion/skip is stored under separate `radioeasy-tour-v1:<app>:<phase>` localStorage keys; no pack, draft, learning or backup schemas change. The first-run main tour opens on an empty library or Studio landing page; existing populated installations are not interrupted. The settings replay action is explicit. Studio offers a separate editor tour after completing the main tour. The native modal is intentionally non-destructive: spotlight clicks advance the guide rather than triggering the underlying command. Missing targets (including saved drafts before the first draft exists or a collapsed sidebar) show explanatory fallback text.
+
+
+### Private release preview
+
+`tools/preview.mjs` checks the source-to-stage manifests and shared mirrors before listening on loopback. It reads only verified staged bytes into memory, exposes an allowlisted read-only HTTP surface, and preserves that snapshot until stopped. The paths `/radio/` and `/radio/studio/` reproduce production scope nesting; a separate origin isolates preview data from production and development, but not Study from Studio on the preview origin. The companion links resolve locally on that explicit loopback layout. The official course feed remains independent; unpublished course ZIPs must be imported manually or tested on the dev servers. Release generation synchronizes shared modules before computing the content identities. The preview has no deployment or publication code.

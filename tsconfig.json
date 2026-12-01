@@ -1,0 +1,36 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "noImplicitThis": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+  },
+  "include": [
+    "dist/js/**/*.js",
+    "dist/checks/**/*.js",
+    "studio/**/*.js",
+    "tools/**/*.mjs",
+    "tests/**/*.mjs"
+  ],
+  "exclude": [
+    "node_modules",
+    "releases",
+    "starter-pack",
+    "test-results",
+    "dist/packs",
+    "dist/sw.js",
+    "studio/sw.js",
+    "dist/js/archive-worker.js",
+    "studio/lib",
+    "tools/regress-operations.mjs",
+    "tools/regress-studio-storage.mjs",
+    "tools/regress-workers.mjs"
+  ]
+}

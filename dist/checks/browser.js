@@ -1,22 +1,25 @@
-import {openDatabase,installPacks,listPacks,assetBlob,getMeta,setMeta,mergeLearning,validateLearning,learningSnapshot,removePack} from '../js/storage.js';
+import {openDatabase,installPacks,listPacks,assetBlob,getMeta,setMeta,validateLearning,learningSnapshot,removePack,mergeCollections,restoreStudyBackup,readSession,writeSession,clearLearning} from '../js/storage.js';
 import {validateFiles,coursePackId,restoredPackId,studyBackupPacks} from '../js/schema.js';
+import {packWithoutAnswerBanks} from '../js/pack-compat.js';
 import {archiveJob} from '../js/archive.js';
 import {defaultPackBaseUrl} from '../js/default-pack.js';
 import {imageViewer} from '../js/viewer.js';
 import {caseComparisonLayers} from '../js/case-interpretation.js';
 import {scheduleReview,questionSignature,progressKey} from '../js/core.js';
 import {availableExercises,interpretationExercise,selfAssessmentItems,recordSelfAssessment,assessmentMean} from '../js/exercises.js';
-const output=document.getElementById('results'),run=document.getElementById('run'),fixture=document.getElementById('fixture');
+const output=/** @type {HTMLElement} */ (document.getElementById('results')),run=/** @type {HTMLButtonElement} */ (document.getElementById('run')),fixture=document.getElementById('fixture');
 const assert=(condition,message)=>{if(!condition)throw new Error(message);};
 const assertThrows=async(operation,message)=>{
+  assert(typeof operation==='function','Verificarea trebuie să primească o funcție.');
   let thrown=false;try{await operation();}catch{thrown=true;}
   assert(thrown,message);
 };
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const storeLoader=record=>path=>assetBlob(record,path);
 const encode=value=>new TextEncoder().encode(JSON.stringify(value));
 run.addEventListener('click',async()=>{
-  run.disabled=true;output.textContent='';let db,name;let passed=0;
-  async function check(label,fn){await fn();passed++;output.textContent+=`✓ ${label}\n`;}
+  run.disabled=true;output.textContent='';output.dataset.status='running';output.dataset.current='Inițializare';let db,name;let passed=0;
+  async function check(label,fn){output.dataset.current=label;await fn();passed++;output.textContent+=`✓ ${label}\n`;}
   try{
     name='radioeasy-checks-'+crypto.randomUUID();db=await openDatabase(name);
     const bytes=new Uint8Array(await (await fetch('./checks/test.png')).arrayBuffer());
@@ -53,7 +56,10 @@ run.addEventListener('click',async()=>{
     });
     await check('Backup JSON: restaurarea repetată nu dublează încercările',async()=>{
       const q={kind:'catalogue',sectionId:'diagnosis',prompt:'Diagnostic?',correctOptionIds:['endo']},record={...scheduleReview(null,true,1000),signature:questionSignature(q),sectionId:'diagnosis',chapterId:'respiratory',caseId:'c1'};
-      await setMeta('progress',{[progressKey('check.pack','q1')]:record});const snapshot=await learningSnapshot(await listPacks());const restored=await mergeLearning(validateLearning(snapshot));await setMeta('progress',restored.progress);
+      await setMeta('progress',{[progressKey('check.pack','q1')]:record});const snapshot=await learningSnapshot(await listPacks());
+      // The transactional merge keeps the newer local record and stays idempotent.
+      const merged=await mergeCollections({progress:{},selfAssessments:{},bookmarks:[],visited:[]},validateLearning(snapshot));
+      await setMeta('progress',merged.progress);
       assert((await getMeta('progress'))[progressKey('check.pack','q1')].attempts===1,'Încercări duplicate');
     });
     await check('Worker: export și import ZIP cu integritatea imaginii păstrată',async()=>{
@@ -112,7 +118,7 @@ run.addEventListener('click',async()=>{
         const write=(store,value,key)=>new Promise((resolve,reject)=>{
           const tx=database.transaction(store,'readwrite');
           const request=key===undefined?tx.objectStore(store).put(value):tx.objectStore(store).put(value,key);
-          request.onsuccess=()=>resolve();request.onerror=()=>reject(request.error);
+          request.onsuccess=()=>resolve(undefined);request.onerror=()=>reject(request.error);
         });
         const record=id=>({id,pack:{...prepared.pack,id},token:`t-${id}`,total:1,importedAt:1,hostedSha256:sha});
         await write('packs',record(legacy));
@@ -155,7 +161,7 @@ run.addEventListener('click',async()=>{
     });
     await check('Eliminarea refuză tokenul vechi',async()=>{
       const latest=(await listPacks()).find(row=>row.id==='course.pack');
-      await assertThrows(removePack({...latest,token:'stale'}),'Eliminarea a acceptat un token vechi');
+      await assertThrows(()=>removePack({...latest,token:'stale'}),'Eliminarea a acceptat un token vechi');
       assert((await listPacks()).some(row=>row.id===latest.id),'Tokenul vechi a eliminat materialul');
       await removePack(latest,latest.token);
       assert(!(await listPacks()).some(row=>row.id===latest.id),'Eliminarea validă a eșuat');
@@ -177,13 +183,13 @@ run.addEventListener('click',async()=>{
       await assertThrows(()=>catalog([folders[0],{...folders[1],packId:'other.a'}]),'Pachetul contradictoriu a fost acceptat');
     });
     await check('Repere: coordonate relative și ascundere în teste',async()=>{
-      const viewer=imageViewer(original,prepared.pack.cases[0]);fixture.append(viewer.node);
+      const viewer=imageViewer(original,prepared.pack.cases[0],{loadAsset:storeLoader(original)});fixture.append(viewer.node);
       const ellipse=viewer.node.querySelector('ellipse'),overlay=viewer.node.querySelector('.annotation-layer');
       const toggle=[...viewer.node.querySelectorAll('.viewer-tool')].find(node=>node.textContent==='Repere');
       assert(ellipse.getAttribute('cx')==='400','Coordonate greșite');
       toggle.click();assert(overlay.classList.contains('annotation-hidden'),'Repere vizibile după ascundere');
       viewer.selectItem('f1');assert(!overlay.classList.contains('annotation-hidden'),'Reper ascuns');viewer.destroy();viewer.node.remove();
-      const exam=imageViewer(original,prepared.pack.cases[0],{allowAnnotations:false});
+      const exam=imageViewer(original,prepared.pack.cases[0],{allowAnnotations:false,loadAsset:storeLoader(original)});
       assert(exam.node.querySelectorAll('.annotation').length===0,'Indicii vizibile în test');
       assert([...exam.node.querySelectorAll('.viewer-tool')].some(node=>node.textContent==='Repere' && node.disabled),'Comutatorul fără repere trebuie păstrat și dezactivat');
       exam.destroy();
@@ -208,7 +214,7 @@ run.addEventListener('click',async()=>{
       const c=structuredClone(prepared.pack.cases[0]);
       c.annotations.push({...c.annotations[0],id:'a2',cx:.55},{...c.annotations[0],id:'a3',cx:.65});
       const regions={regions:c.annotations.map((annotation,index)=>({annotationId:annotation.id,label:String(index+1)}))};
-      const viewer=imageViewer(original,c,{exercise:regions});fixture.append(viewer.node);
+      const viewer=imageViewer(original,c,{exercise:regions,loadAsset:storeLoader(original)});fixture.append(viewer.node);
       assert(viewer.node.querySelectorAll('.annotation').length===3,'Repere neașteptate');
       assert(viewer.node.querySelector('.annotation').getAttribute('aria-label')==='Regiunea 1','Etichetă care expune răspunsul');
       assert(!viewer.node.textContent.includes('Opacitate'),'Textul observației apare în exercițiu');
@@ -249,12 +255,104 @@ run.addEventListener('click',async()=>{
     await check('Eliminarea refuză tokenul vechi',async()=>{
       await installPacks([{...prepared,pack:{...prepared.pack,id:'removal.pack'}}]);
       const latest=(await listPacks()).find(row=>row.id==='removal.pack');
-      await assertThrows(removePack({...latest,token:'stale'}),'Eliminarea a acceptat un token vechi');
+      await assertThrows(()=>removePack({...latest,token:'stale'}),'Eliminarea a acceptat un token vechi');
       assert((await listPacks()).some(row=>row.id===latest.id),'Tokenul vechi a eliminat materialul');
       await removePack(latest,latest.token);
       assert(!(await listPacks()).some(row=>row.id===latest.id),'Eliminarea validă a eșuat');
     });
+    await check('Restaurare: un pachet personal se instalează când există doar istoric local',async()=>{
+      // The reported R1 failure: a bookmark for the same identity must not make
+      // the embedded personal material skip.
+      await setMeta('bookmarks',['personal|old']);
+      await setMeta('visited',[]);await setMeta('progress',{});await setMeta('selfAssessments',{});
+      const personal={...prepared,pack:{...prepared.pack,id:'personal',title:'Pachet personal'}};
+      const entry={id:'personal',packId:'personal',revision:personal.pack.revision,files:new Map([['pack.json',encode(personal.pack)],['images/test.png',bytes]])};
+      entry.prepared=await validateFiles(entry.files);
+      const outcome=await restoreStudyBackup([entry],{progress:{},selfAssessments:{},bookmarks:['personal|new','removed|remember-me'],visited:['personal|new']});
+      const installed=(await listPacks()).filter(row=>row.id.startsWith('personal')||row.id.startsWith('~')).map(row=>row.id);
+      const bookmarks=await getMeta('bookmarks',[]),record=(await listPacks()).find(row=>row.id==='personal');
+      assert(same(installed.sort(),['personal']),`Instalate: ${JSON.stringify(installed)}; outcome ${JSON.stringify(outcome)}`);
+      assert(record && (await assetBlob(record,'images/test.png')).size===bytes.length,'Imaginea nu a fost restaurată');
+      const expected=['personal|new','personal|old','removed|remember-me'].sort();
+      assert(same([...bookmarks].sort(),expected),`Marcaje: ${JSON.stringify(bookmarks)}; expected ${JSON.stringify(expected)}`);
+      assert(same([...(await getMeta('visited',[]))].sort(),['personal|new']),'Vizitele nu au fost păstrate');
+      await removePack(record,record.token);
+      await setMeta('bookmarks',[]);await setMeta('visited',[]);
+    });
+    await check('Restaurare: o copie oficială ia primul slot liber, iar istoricul își păstrează cheia',async()=>{
+      await setMeta('bookmarks',[`${restoredPackId('slot.pack')}|keep-me`]);
+      const official={...prepared,pack:{...prepared.pack,id:'slot.pack',title:'Pachet slot'}};
+      const entry={id:coursePackId('slot.pack'),packId:'slot.pack',revision:official.pack.revision,files:new Map([['pack.json',encode(official.pack)],['images/test.png',bytes]])};
+      entry.prepared=await validateFiles(entry.files);
+      await restoreStudyBackup([entry],{progress:{},selfAssessments:{},bookmarks:[`${restoredPackId('slot.pack')}|keep-me`],visited:[]});
+      const ids=(await listPacks()).map(row=>row.id).filter(id=>id.includes('slot.pack')).sort();
+      const bookmarks=await getMeta('bookmarks',[]);
+      assert(ids.includes(restoredPackId('slot.pack',2)),`Sloturile: ${JSON.stringify(ids)}`);
+      assert(bookmarks.includes(`${restoredPackId('slot.pack')}|keep-me`),`Marcajul istoric s-a pierdut: ${JSON.stringify(bookmarks)}`);
+      for(const row of (await listPacks()).filter(row=>row.id.includes('slot.pack')))await removePack(row,row.token);
+      await setMeta('bookmarks',[]);
+    });
+    await check('Compatibilitate: un pachet legacy valid dar neconvertibil nu blochează biblioteca',async()=>{
+      // A v2 legacy archive that validates but cannot be represented: every
+      // findings row is at capacity and the structured note needs extra text.
+      // The fixture is standalone so its chapter, diagnosis and bank agree.
+      const legacy={
+        format:'radiology-study-pack',version:2,id:'legacy.saturated',revision:'1',title:'Pachet saturat',
+        curriculum:{id:'legacy-cur',title:'Radiologie',chapters:[{id:'thorax',label:'Torace'}],
+          scopes:[{id:'all',label:'Toată materia',chapterIds:['thorax']}],
+          chapterBanks:[{chapterId:'thorax',sections:{findings:{types:[{id:'opacity',label:'Opacitate',
+            fields:[{id:'size',label:'Dimensiune',kind:'measurementMm'}]}]}}}]},
+        diagnoses:[{id:'d1',label:'Diagnostic',chapterIds:['thorax'],keywords:[]}],
+        cases:[{id:'c1',title:'Caz saturat',chapterId:'thorax',diagnosisIds:['d1'],
+          images:[{id:'primary',path:'images/test.png',width:8,height:8}],
+          sections:[{id:'findings',label:'Semiologie',items:Array.from({length:100},(_,i)=>({id:`f${i}`,text:'x'.repeat(19990)}))}],
+          annotations:[],referenceText:'',source:{document:'',page:null},completeness:'partial',
+          structured:{status:'source-derived',choices:{},observations:[{itemId:'f0',typeId:'opacity',values:{size:12.5}}]}}]};
+      const files=new Map([['pack.json',encode(legacy)],['images/test.png',bytes]]);
+      let validationError=null;
+      try{await validateFiles(files);}catch(error){validationError=error.message;}
+      assert(validationError===null,`Fixture-ul trebuie să treacă validarea: ${validationError}`);
+      const preparedLegacy=await validateFiles(files);
+      await installPacks([preparedLegacy]);
+      // Reading the library must not throw: the failing pack stays visible and
+      // the healthy ones remain usable.
+      const records=await listPacks();
+      const readable=records.map(record=>{
+        try{return {id:record.id,error:null,pack:packWithoutAnswerBanks(record.pack)};}
+        catch(error){return {id:record.id,error:error.message,pack:record.pack};}
+      });
+      const failing=readable.find(row=>row.id==='legacy.saturated');
+      assert(failing && failing.error && /Semiologie|notițe/i.test(failing.error),`Eroarea așteptată lipsește: ${JSON.stringify(readable.map(r=>[r.id,r.error]))}`);
+      assert(readable.some(row=>row.id===original.id && !row.error),'Pachetul sănătos nu mai poate fi citit');
+      // A full backup serializes the stored pack verbatim, so the original is
+      // recoverable even though the reader cannot display it.
+      const stored=(await listPacks()).find(row=>row.id==='legacy.saturated');
+      assert(stored.pack.id==='legacy.saturated' && stored.pack.cases[0].sections[0].items.length===100,
+        'Pachetul stocat nu păstrează originalul');
+      assert(await assetBlob(stored,'images/test.png'),'Imaginea originală lipsește');
+      await removePack(stored,stored.token);
+    });
+    await check('Sesiune: o scriere veche nu poate reînvia o sesiune ștearsă',async()=>{
+      // R5 through the real database: delete the session, then submit with the
+      // stamp issued before the deletion. The write must be rejected and the
+      // learning must be untouched.
+      await clearLearning();
+      const material=(await listPacks()).find(row=>row.id===prepared.pack.id);
+      const session={packId:material.id,revision:material.pack.revision,mode:'review',finished:false};
+      const held=await writeSession(session,{expectedRevision:(await readSession()).revision,expectedPackToken:material.token});
+      await clearLearning();
+      const progressBefore=await getMeta('progress',{});
+      await assertThrows(()=>writeSession({...session,answers:[{text:'vechi'}]},
+        {expectedStamp:held,expectedPackToken:material.token}),'Scrierea veche a fost acceptată după ștergere');
+      const after=await readSession();
+      assert(after.session===null,`Sesiunea a fost reînviata: ${JSON.stringify(after.session)}`);
+      assert(same(await getMeta('progress',{}),progressBefore),'Progresul s-a schimbat la o scriere respinsă');
+      // The direct writer regression as a fast companion to the two-page run.
+      await assertThrows(()=>writeSession(session,{expectedRevision:0,expectedPackToken:material.token}),
+        'Un revizie veche a fost acceptată');
+    });
+    output.dataset.status='passed';
     output.textContent+=`\n${passed} verificări trecute.\nInstalarea PWA și pornirea în mod avion necesită verificare manuală pe fiecare platformă.`;
-  }catch(error){output.textContent+=`\n✗ ${error.message}\n`;}
-  finally{if(db){db.close();indexedDB.deleteDatabase(name);}run.disabled=false;fixture.replaceChildren();}
+  }catch(error){output.dataset.status='failed';output.textContent+=`\n✗ ${output.dataset.current}: ${error.message}\n`;}
+  finally{if(db){db.close();indexedDB.deleteDatabase(name);}/** @type {HTMLButtonElement} */ (run).disabled=false;fixture.replaceChildren();}
 });

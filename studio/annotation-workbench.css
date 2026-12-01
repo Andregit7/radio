@@ -441,6 +441,12 @@
   .studio-resize-height { display: block; flex: 0 0 8px; }
 }
 
+@media (max-width: 800px) {
+  .studio-ribbon-body { flex-wrap: wrap; max-height: none; }
+  .studio-ribbon-group + .studio-ribbon-group { border-left: 0; border-top: 1px solid var(--line); }
+  .studio-stage-button, .studio-panel-toggle { min-width: 40px; min-height: 40px; padding: 6px 10px; }
+}
+
 @media (max-width: 580px) {
   .studio-workbench { min-height: 0; }
   .studio-workbench-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'image' 'marks' 'notes'; }

@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const pages = path.resolve(process.env.RADIOEASY_PAGES_REPO || path.join(root, '..', '..', '..', 'radio-pages'));
 const manifestName = 'default-pack.json';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const git = (args, stdio = ['ignore', 'pipe', 'pipe']) => execFileSync('git', args, { cwd: pages, encoding: 'utf8', stdio });
+const git = (args, /** @type {import('node:child_process').StdioOptions} */ stdio = ['ignore', 'pipe', 'pipe']) => execFileSync('git', args, { cwd: pages, encoding: 'utf8', stdio });
 
 async function prepare(file) {
   const input = await stat(file);
@@ -29,8 +29,8 @@ async function prepare(file) {
   return { bytes, manifest };
 }
 
-async function readIfPresent(file, encoding) {
-  try { return await readFile(file, encoding); }
+async function readIfPresent(file, /** @type {BufferEncoding | null} */ encoding = null) {
+  try { return encoding ? await readFile(file, encoding) : await readFile(file); }
   catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -49,7 +49,7 @@ async function writeAtomically(file, content) {
 
 async function stage(target, { bytes, manifest }) {
   const index = path.join(target, manifestName);
-  const previous = await readIfPresent(index, 'utf8');
+  const previous = /** @type {string | null} */ (await readIfPresent(index, 'utf8'));
   if (previous !== null) {
     const current = validateDefaultPackManifest(JSON.parse(previous));
     if (current.id !== manifest.id) throw new Error('Keep the existing pack ID so installed copies can update.');
@@ -60,7 +60,7 @@ async function stage(target, { bytes, manifest }) {
 
   const zip = path.join(target, manifest.path);
   await mkdir(path.dirname(zip), { recursive: true });
-  const existing = await readIfPresent(zip);
+  const existing = /** @type {Buffer | null} */ (await readIfPresent(zip));
   if (existing && digest(existing) !== manifest.sha256) throw new Error(`Unexpected ZIP contents at ${manifest.path}.`);
   if (!existing) await writeAtomically(zip, bytes);
   await writeAtomically(index, JSON.stringify(manifest, null, 2) + '\n');

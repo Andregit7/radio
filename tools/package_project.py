@@ -8,6 +8,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 EXCLUDED = {'.git', 'node_modules', 'starter-pack', 'releases', 'test-results', '__pycache__'}
+# Developer probes and generated manifests are local only: they must never reach a distributable ZIP.
+EXCLUDED_PATHS = {'dist/release.json', 'studio/release.json', 'verification-results.json', 'dist/starter.json', 'dist/default-pack.json'}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -20,9 +23,13 @@ def main():
         relative = source.relative_to(ROOT)
         if source.is_symlink():
             raise ValueError(f'Symlinks are not packaged: {relative}')
+        if any(part.startswith('_cdp-') for part in relative.parts):
+            continue
         if not source.is_file() or any(part in EXCLUDED for part in relative.parts):
             continue
-        if relative.parts[:2] == ('dist', 'packs') or relative.as_posix() == 'dist/starter.json':
+        if relative.as_posix() in EXCLUDED_PATHS:
+            continue
+        if relative.parts[:2] == ('dist', 'packs'):
             continue
         entries.append((source, 'radioeasy/' + relative.as_posix()))
     for name in ('study-site', 'studio-site'):

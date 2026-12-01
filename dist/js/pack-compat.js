@@ -56,7 +56,7 @@ function reserveNoteId(ids, sectionId, key) {
   return id;
 }
 
-function addNotes(section, notes, ids, anchorId) {
+function addNotes(section, notes, ids, anchorId, context = {}) {
   const index = section.items.findIndex(item => item.id === anchorId);
   const anchor = section.items[index];
   let position = anchor ? index + 1 : section.items.length;
@@ -71,12 +71,18 @@ function addNotes(section, notes, ids, anchorId) {
         continue;
       }
 
-      // Keep full legacy sections exportable when their existing rows still have room.
+      // Keep full legacy sections exportable when their existing rows still have room:
+      // appending inside the text limit adds meaning, it never overwrites another note.
       const overflow = section.items.length >= SECTION_ITEM_LIMIT &&
         [anchor, section.items[position - 1], ...section.items].find(item =>
           item && !item.targetCaseId && item.text.length + chunk.length + 2 <= ITEM_TEXT_LIMIT);
       if (overflow) {
         overflow.text = [overflow.text, chunk].filter(Boolean).join('\n\n');
+      } else if (section.items.length >= SECTION_ITEM_LIMIT) {
+        // A faithful representation is impossible: refuse instead of silently
+        // adding a note past the schema limit, and name the affected case/section.
+        const where = [context.caseTitle, context.caseId].filter(Boolean).join(' · ') || 'cazul importat';
+        throw new Error(`${where}: secțiunea „${SECTION_LABELS[section.id] || section.id}” are deja ${section.items.length} notițe, la limita de text. Scurtează notițele înainte de a exporta.`);
       } else {
         const id = reserveNoteId(ids, section.id, `${note.key}-${part + 1}`);
         section.items.splice(position++, 0, { id, text: chunk });
@@ -90,6 +96,7 @@ function withoutStructuredNotes(item, bank = {}) {
   if (!Object.hasOwn(item, 'structured')) return item;
   const { structured, ...plain } = item;
   if (!structured) return plain;
+  const context = { caseId: item.id, caseTitle: item.title };
   const sections = item.sections.map(section => ({ ...section, items: section.items.map(row => ({ ...row })) }));
   const ids = new Set(sections.flatMap(section => section.items.map(row => row.id)));
   function place(sectionId, notes, anchorId) {
@@ -99,7 +106,7 @@ function withoutStructuredNotes(item, bank = {}) {
       section = { id: sectionId, label: SECTION_LABELS[sectionId], items: [] };
       sections.push(section);
     }
-    addNotes(section, notes, ids, anchorId);
+    addNotes(section, notes, ids, anchorId, context);
   }
 
   for (const sectionId of CHOICE_SECTIONS) {

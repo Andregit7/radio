@@ -1,18 +1,25 @@
-export const LIMITS = Object.freeze({ archive: 32 * 1024 * 1024, total: 64 * 1024 * 1024,
-  entry: 12 * 1024 * 1024, json: 3 * 1024 * 1024, entries: 1200, cases: 500, diagnoses: 2500,
+export const LIMITS = Object.freeze({ archive: 72 * 1024 * 1024, total: 64 * 1024 * 1024,
+  entry: 12 * 1024 * 1024, json: 8 * 1024 * 1024, entries: 1200, cases: 500, diagnoses: 2500,
   pixels: 12_000_000, questions: 6000 });
+
+export const ARCHIVE_LIMIT_LABEL = `${LIMITS.archive / (1024 * 1024)} MiB`;
 
 export function requireThat(condition, message) { if (!condition) throw new Error(message); }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, max = 20000) => typeof value === 'string' && value.length <= max;
 const id = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,119}$/.test(value) && !['__proto__', 'prototype', 'constructor'].includes(value);
 const list = (value, max) => Array.isArray(value) && value.length <= max;
-const unique = rows => new Set(rows.map(row => row.id)).size === rows.length;
+// Total: a primitive entry cannot throw here. Callers that need objects test
+// for them explicitly with `object`, in the same requireThat that reads the list.
+const unique = rows => Array.isArray(rows) && rows.every(row => row !== null && typeof row === 'object') &&
+  new Set(rows.map(row => row.id)).size === rows.length;
 const strings = (rows, max = 100) => list(rows, max) && rows.every(value => text(value, 400));
 const range = value => Number.isFinite(value) && value >= 0 && value <= 1;
 const oneOf = (value, values) => values.includes(value);
 export const safePath = value => typeof value === 'string' && value.length <= 220 &&
-  /^[a-zA-Z0-9_./-]+$/.test(value) && !value.startsWith('/') && !value.includes('..') && !value.includes('//') && !value.endsWith('/');
+  /^[a-zA-Z0-9_./-]+$/.test(value) && !value.startsWith('/') && !value.includes('..') && !value.includes('//') &&
+  !value.endsWith('/') && value.split('/').every(segment => segment && segment !== '.') &&
+  !/\\/.test(value);
 
 export const coursePackId = packId => `~course:${packId}`;
 export const restoredPackId = (packId, slot = 1) => `~restored:${packId}${slot === 1 ? '' : `~${slot}`}`;
@@ -55,9 +62,12 @@ export function parseJSON(value, max = LIMITS.json) {
   }); } catch (error) { throw new Error(`JSON invalid: ${error.message}`); }
 }
 
+// A full backup needs one manifest plus at least a pack document and an image per pack.
+export const MAX_BACKUP_PACKS = Math.floor((LIMITS.entries - 1) / 2);
+
 export function studyBackupPacks(raw, files) {
   requireThat(raw?.format === 'radiology-learning-backup' && [1, 2].includes(raw.version), 'Backup de progres incompatibil.');
-  requireThat(list(raw.packFolders, 100), 'Lista pachetelor din backup este invalidă.');
+  requireThat(list(raw.packFolders, MAX_BACKUP_PACKS), 'Lista pachetelor din backup este invalidă.');
   const byFolder = new Map(), localIds = new Set();
   for (const entry of raw.packFolders) {
     requireThat(object(entry) && typeof entry.folder === 'string' && /^packs\/[0-9]{3}\/$/.test(entry.folder) &&
@@ -80,8 +90,9 @@ export function studyBackupPacks(raw, files) {
   return entries;
 }
 
+export const MAX_ANNOTATION_POINTS = 10000;
 function points(row, minimum) {
-  return Array.isArray(row) && row.length >= minimum &&
+  return Array.isArray(row) && row.length >= minimum && row.length <= MAX_ANNOTATION_POINTS &&
     row.every(point => Array.isArray(point) && point.length === 2 && point.every(range));
 }
 
@@ -99,9 +110,9 @@ export function validateAnnotation(row, imageIds, itemIds, version = 1) {
   if (row.shape === 'ellipse') requireThat([row.cx, row.cy, row.rx, row.ry].every(range) && row.rx > 0 && row.ry > 0, 'Elipsă invalidă.');
   if (row.shape === 'rect') requireThat([row.x, row.y, row.width, row.height].every(range) && row.width > 0 && row.height > 0, 'Dreptunghi invalid.');
   if (row.shape === 'arrow') requireThat([row.x1, row.y1, row.x2, row.y2].every(range), 'Săgeată invalidă.');
-  if (row.shape === 'polygon') requireThat(points(row.points, 3) && nonCollinear(row.points), 'Poligon invalid.');
+  if (row.shape === 'polygon') requireThat(points(row.points, 3) && nonCollinear(row.points), 'Poligon invalid sau prea multe puncte.');
   if (row.shape === 'polyline') requireThat(v2 && points(row.points, 2) && row.points.some(([x, y]) =>
-    x !== row.points[0][0] || y !== row.points[0][1]), 'Contur liber invalid.');
+    x !== row.points[0][0] || y !== row.points[0][1]), 'Contur liber invalid sau prea multe puncte.');
   let style;
   if (row.style !== undefined) {
     requireThat(v2, 'Stilurile de adnotare necesită pachetul versiunea 2.');
@@ -196,8 +207,10 @@ export function validatePack(raw) {
     return { chapterId: bank.chapterId, sections };
   });
   const banks = new Map(chapterBanks.map(bank => [bank.chapterId, { ...bank, index: bankIndex(bank) }]));
-  const scopes = curriculum.scopes || [{ id: 'all', label: 'Toată materia', chapterIds: [...chapterIds] }];
-  requireThat(list(scopes, 30) && unique(scopes) && scopes.every(row => id(row.id) && text(row.label, 160) && list(row.chapterIds, 50) && row.chapterIds.length && row.chapterIds.every(v => chapterIds.has(v))), 'Domenii de examen invalide.');
+  const scopes = Array.isArray(curriculum.scopes) && curriculum.scopes.length
+    ? curriculum.scopes
+    : [{ id: 'all', label: 'Toată materia', chapterIds: [...chapterIds] }];
+  requireThat(list(scopes, 30) && scopes.every(object) && unique(scopes) && scopes.every(row => id(row.id) && text(row.label, 160) && list(row.chapterIds, 50) && row.chapterIds.length && row.chapterIds.every(v => chapterIds.has(v))), 'Domenii de examen invalide.');
   requireThat(list(raw.diagnoses, LIMITS.diagnoses) && raw.diagnoses.every(object) && unique(raw.diagnoses), 'Catalog de diagnostice invalid.');
   const diagnoses = new Map(raw.diagnoses.map(row => {
     requireThat(id(row.id) && text(row.label, 400) && row.label.trim() &&
@@ -206,25 +219,30 @@ export function validatePack(raw) {
     requireThat(strings(keywords), 'Cuvinte-cheie invalide în catalogul de diagnostice.');
     return [row.id, {id:row.id,label:row.label,chapterIds:[...row.chapterIds],keywords:[...keywords]}];
   }));
-  requireThat(list(raw.cases, LIMITS.cases) && raw.cases.length && unique(raw.cases), 'Lista de cazuri este goală sau invalidă.');
+  requireThat(list(raw.cases, LIMITS.cases) && raw.cases.length && raw.cases.every(object) && unique(raw.cases), 'Lista de cazuri este goală sau invalidă.');
   const assets = new Map();
   const cases = raw.cases.map(item => {
-    requireThat(object(item) && id(item.id) && chapterIds.has(item.chapterId) && text(item.title, 200) && list(item.diagnosisIds, 20) && item.diagnosisIds.every(v => diagnoses.has(v)), 'Caz cu identificare sau diagnostic invalid.');
-    requireThat(list(item.images, 8) && item.images.length && unique(item.images), 'Imaginile cazului sunt invalide.');
+    requireThat(object(item) && id(item.id) && chapterIds.has(item.chapterId) && text(item.title, 200) &&
+      list(item.diagnosisIds, 20) && item.diagnosisIds.every(v => diagnoses.get(v)?.chapterIds.includes(item.chapterId)),
+      'Caz cu identificare invalidă sau diagnostic care nu aparține capitolului.');
+    requireThat(list(item.images, 8) && item.images.length && item.images.every(object) && unique(item.images), 'Imaginile cazului sunt invalide.');
     const images = item.images.map(image => {
       requireThat(object(image) && id(image.id) && safePath(image.path) && /^images\/.+\.(png|jpe?g)$/i.test(image.path), 'Sunt acceptate numai imagini PNG/JPEG în directorul images/.');
       requireThat(Number.isInteger(image.width) && Number.isInteger(image.height) && image.width > 0 && image.height > 0 && image.width * image.height <= LIMITS.pixels, 'Dimensiuni de imagine invalide.');
       requireThat(!image.sha256 || /^[a-f0-9]{64}$/i.test(image.sha256), 'Sumă de control invalidă.');
       if (image.role !== undefined) requireThat(v2, 'Rolurile imaginilor necesită pachetul versiunea 2.');
       requireThat(image.role === undefined || oneOf(image.role, ['primary', 'comparison']), 'Rol de imagine invalid.');
-      if (assets.has(image.path)) requireThat(assets.get(image.path).width === image.width && assets.get(image.path).height === image.height && assets.get(image.path).sha256 === image.sha256, 'Imagine reutilizată cu metadate contradictorii.');
-      const clean = { id: image.id, path: image.path, width: image.width, height: image.height, ...(v2 ? { role: image.role || 'primary' } : {}), ...(image.sha256 ? {sha256:image.sha256.toLowerCase()} : {}) };
+      // Normalized once, before the reuse comparison, so an uppercase digest in
+      // one row and a lowercase digest in another describe the same image.
+      const digest = image.sha256 ? image.sha256.toLowerCase() : undefined;
+      if (assets.has(image.path)) requireThat(assets.get(image.path).width === image.width && assets.get(image.path).height === image.height && assets.get(image.path).sha256 === digest, 'Imagine reutilizată cu metadate contradictorii.');
+      const clean = { id: image.id, path: image.path, width: image.width, height: image.height, ...(v2 ? { role: image.role || 'primary' } : {}), ...(digest ? {sha256:digest} : {}) };
       assets.set(image.path, clean); return clean;
     });
     if (v2) requireThat(images.some(image => image.role === 'primary'), 'Fiecare caz are nevoie de cel puțin o imagine principală.');
-    requireThat(list(item.sections, 6) && unique(item.sections), 'Secțiunile cazului sunt invalide.');
+    requireThat(list(item.sections, 6) && item.sections.every(object) && unique(item.sections), 'Secțiunile cazului sunt invalide.');
     const sections = item.sections.map(section => {
-      requireThat(SECTION_IDS.includes(section.id) && text(section.label, 120) && list(section.items, 100) && unique(section.items), 'Secțiune nesuportată.');
+      requireThat(SECTION_IDS.includes(section.id) && text(section.label, 120) && list(section.items, 100) && section.items.every(object) && unique(section.items), 'Secțiune nesuportată.');
       requireThat(section.items.every(row => object(row) && id(row.id) && text(row.text)), 'Text sau identificator invalid.');
       return { id: section.id, label: section.label, items: section.items.map(row => {
         const clean = { id: row.id, text: row.text };
@@ -243,9 +261,9 @@ export function validatePack(raw) {
     requireThat(unique(annotations), 'Identificatori de adnotări duplicați.');
     if (!v2) requireThat(item.comparisons === undefined && item.structured === undefined, 'Comparațiile și observațiile structurate necesită pachetul versiunea 2.');
     const comparisons = (item.comparisons || []);
-    requireThat(list(comparisons, 8) && unique(comparisons), 'Comparațiile cazului sunt invalide.');
+    requireThat(list(comparisons, 8) && comparisons.every(object) && unique(comparisons), 'Comparațiile cazului sunt invalide.');
     const cleanComparisons = comparisons.map(row => {
-      requireThat(object(row) && id(row.caseId) && id(row.imageId) && text(row.label, 120) && row.label.trim(), 'Referință de comparație invalidă.');
+      requireThat(object(row) && id(row.id) && id(row.caseId) && id(row.imageId) && text(row.label, 120) && row.label.trim(), 'Referință de comparație invalidă.');
       return { id: row.id, label: row.label, caseId: row.caseId, imageId: row.imageId };
     });
     const findings = sections.find(section => section.id === 'findings');
@@ -277,7 +295,9 @@ export function validatePack(raw) {
           requireThat(field, 'Câmp de observație necunoscut.');
           if (field.kind === 'measurementMm') {
             requireThat(Number.isFinite(value) && value > 0 && value <= 2000, 'Măsurarea este invalidă.');
-            values[fieldId] = Math.round(value * 10) / 10;
+            const rounded = Math.round(value * 10) / 10;
+            requireThat(rounded > 0, 'Măsurarea este prea mică pentru precizia de 0,1 mm.');
+            values[fieldId] = rounded;
           } else {
             requireThat(list(value, OBSERVATION_FIELD_LIMITS.options) && value.length && new Set(value).size === value.length &&
               field.options && value.every(optionId => field.options.some(option => option.id === optionId)), 'Selecțiile câmpului sunt invalide.');
@@ -333,7 +353,7 @@ export function validateQuestions(raw, pack) {
   if (raw == null) return null;
   requireThat(object(raw) && raw.format === 'radiology-question-bank' && (raw.version === 1 || raw.version === 2) && raw.packId === pack.id && raw.revision === pack.revision, 'Banca de întrebări nu corespunde versiunii pachetului.');
   requireThat(raw.version === 1 || pack.version === 2, 'Întrebările scrise necesită un pachet versiunea 2.');
-  requireThat(list(raw.items, LIMITS.questions) && unique(raw.items), 'Bancă de întrebări invalidă.');
+  requireThat(list(raw.items, LIMITS.questions) && raw.items.every(object) && unique(raw.items), 'Bancă de întrebări invalidă.');
   const cases = new Set(pack.cases.map(row => row.id));
   const items = raw.items.map(row => {
     requireThat(object(row) && id(row.id) && cases.has(row.caseId) && text(row.prompt, 2000) && row.prompt.trim(), 'Întrebare invalidă.');
@@ -344,7 +364,7 @@ export function validateQuestions(raw, pack) {
       return { id:row.id,caseId:row.caseId,kind:'written',sectionId:row.sectionId,prompt:row.prompt,rubric:row.rubric };
     }
     requireThat(row.kind === 'mcq' && text(row.feedback || '', 10000), 'Întrebare invalidă.');
-    requireThat(list(row.options, 8) && row.options.length >= 2 && unique(row.options) && row.options.every(o => id(o.id) && text(o.label, 1500) && o.label.trim() && text(o.feedback || '', 4000)), 'Opțiuni invalide sau necompletate.');
+    requireThat(list(row.options, 8) && row.options.length >= 2 && row.options.every(object) && unique(row.options) && row.options.every(o => id(o.id) && text(o.label, 1500) && o.label.trim() && text(o.feedback || '', 4000)), 'Opțiuni invalide sau necompletate.');
     requireThat(new Set(row.options.map(o=>o.label.trim().toLocaleLowerCase('ro'))).size===row.options.length, 'Opțiuni de răspuns duplicate.');
     const options = new Set(row.options.map(o => o.id));
     requireThat(list(row.correctOptionIds, 8) && row.correctOptionIds.length > 0 && row.correctOptionIds.every(v => options.has(v)) && new Set(row.correctOptionIds).size === row.correctOptionIds.length, 'Cheie de răspuns invalidă.');
@@ -381,9 +401,13 @@ export function imageDimensions(data) {
   throw new Error('Imagine PNG/JPEG invalidă sau nesuportată.');
 }
 
-export async function validateFiles(files, onProgress = () => {}) {
+export async function validateFiles(files, onProgress = _p => {}) {
   const map = files instanceof Map ? files : new Map(files.map(f=>[f.name, f.data]));
+  requireThat((files instanceof Map || files.length===map.size) &&
+    new Set([...map.keys()].map(path=>path.toLowerCase())).size===map.size,
+    'Arhiva conține căi de fișiere duplicate.');
   requireThat(map.has('pack.json'), 'Lipsește pack.json din rădăcina arhivei.');
+  requireThat(map.size<=LIMITS.entries,'Prea multe fișiere pentru o singură arhivă.');
   const decode = data => {requireThat(data.byteLength<=LIMITS.json,'Fișierul JSON depășește limita de 3 MiB.');return new TextDecoder('utf-8',{fatal:true}).decode(data);};
   const {pack,assets} = validatePack(parseJSON(decode(map.get('pack.json'))));
   const bank = map.has('questions.json') ? validateQuestions(parseJSON(decode(map.get('questions.json'))),pack) : null;
@@ -399,7 +423,7 @@ export async function validateFiles(files, onProgress = () => {}) {
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('');
       requireThat(hash===metadata.sha256, `Imagine coruptă: ${path}`);
     }
-    total+=data.byteLength; blobs.push({path,blob:new Blob([data],{type:dims.mime})});
+    total+=data.byteLength; requireThat(total<=LIMITS.total,'Pachet prea mare; împarte materialele în pachete mai mici.'); blobs.push({path,blob:new Blob([data],{type:dims.mime})});
     onProgress(blobs.length/assets.size);
   }
   const expected=new Set(['pack.json','questions.json',...assets.keys()]);

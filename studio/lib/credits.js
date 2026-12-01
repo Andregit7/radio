@@ -37,8 +37,7 @@ function giftBow() {
 
 export function openCredits() {
   const body = el('div', { class: 'credits-dialog' }, el('p', { class: 'credits-intro' }, CREDITS.body));
-  const dialog = modal(CREDITS.title, body, [el('button', { type: 'button', class: 'button secondary', onclick: () => dialog.close() }, 'Închide')]);
-  dialog.classList.add('credits-modal');
+  const dialog = modal(CREDITS.title, body, [el('button', { type: 'button', class: 'button secondary', onclick: () => dialog.close() }, 'Închide')],{className:'credits-modal'});
   return dialog;
 }
 

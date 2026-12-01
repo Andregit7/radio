@@ -39,61 +39,51 @@ export function icon(name,size=20){
     grip:['M9 7h.01','M15 7h.01','M9 12h.01','M15 12h.01','M9 17h.01','M15 17h.01'],
   };
   const node=document.createElementNS('http://www.w3.org/2000/svg','svg');
-  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))node.setAttribute(k,v);
+  for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:size,height:size,fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))node.setAttribute(k,String(v));
   for(const d of paths[name] || paths.info){const p=document.createElementNS(node.namespaceURI,'path');p.setAttribute('d',d);node.append(p);}return node;
 }
 let toastTimer;
-export function toast(message,error=false){const target=document.getElementById('notice');target.textContent=message;target.className=`toast visible ${error?'error':''}`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>target.classList.remove('visible'),5500);}
-export function modal(title,body,actions=[],{stacked=false}={}){
-  const dialog=stacked?el('dialog'):document.getElementById('modal');
+export function toast(message,error=false){
+  const target=document.getElementById('notice');
+  if(!target)return;
+  target.textContent=message;
+  target.classList.remove('error','visible');
+  target.classList.add('toast','visible');
+  if(error)target.classList.add('error');
+  // Popovers live in the top layer, above any open modal dialog. Without this,
+  // errors raised inside a confirmation dialog were painted behind its backdrop.
+  if(typeof target.showPopover==='function'){
+    try{if(!target.matches(':popover-open'))target.showPopover();}catch{}
+  }
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{
+    target.classList.remove('visible');
+    try{if(target.matches(':popover-open'))target.hidePopover();}catch{}
+  },5500);
+}
+const modalCleanup=new WeakMap();
+export function closeDialogs(){
+  for(const dialog of document.querySelectorAll('dialog[open]')){
+    try{/** @type {HTMLDialogElement} */ (dialog).close();}catch{}
+  }
+}
+export function modal(title,body,actions=[],{stacked=false,className='',onDispose=undefined}={}){
+  const dialog=/** @type {HTMLDialogElement} */ (stacked?el('dialog'):document.getElementById('modal'));
+  modalCleanup.get(dialog)?.();
+  const dispose=()=>{
+    dialog.removeEventListener('close',closed);
+    modalCleanup.delete(dialog);
+    if(className)dialog.classList.remove(className);
+    onDispose?.();
+    if(stacked)dialog.remove();
+  };
+  const closed=()=>{if(!dialog.open)dispose();};
+  dialog.setAttribute('aria-label',title);
+  if(className)dialog.classList.add(className);
   dialog.replaceChildren(el('div',{class:'modal-head'},el('h2',{},title),button(icon('close'),()=>dialog.close(),'icon-button',{'aria-label':'Închide'})),body,el('div',{class:'modal-actions'},...actions));
-  if(stacked && !dialog.isConnected){
-    document.body.append(dialog);
-    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-  }
-  if(!dialog.open)dialog.showModal();return dialog;
-}
-
-export function observationFieldControls(fields, values, setValue, { scoreableOnly = false } = {}) {
-  return fields.flatMap(field => {
-    const groups = observationFieldControls(field.groups || [], values, setValue, { scoreableOnly });
-    const control = scoreableOnly && field.scoreable === false
-      ? null
-      : observationFieldControl(field, values, setValue, groups.length ? 'Variante directe' : field.label);
-    if (!groups.length) return control ? [control] : [];
-    return [el('fieldset', { class: 'observation-answer-group' },
-      el('legend', {}, field.label), control, ...groups)];
-  });
-}
-
-function observationFieldControl(field, values, setValue, label) {
-  const value = values[field.id];
-  const options = field.options || [];
-  if (field.kind === 'measurementMm') {
-    const input = el('input', { class: 'select', type: 'number', min: '0.1', max: '2000', step: '0.1', value: value ?? '',
-      oninput: event => {
-        const number = Math.round(Number(event.target.value) * 10) / 10;
-        setValue(field.id, number > 0 && number <= 2000 ? number : undefined);
-      },
-    });
-    return el('label', { class: 'observation-answer-field' }, el('span', {}, `${label} (mm)`), input);
-  }
-  if (!options.length) return null;
-  const selectedIds = Array.isArray(value) ? value : [];
-  if (field.kind === 'single') {
-    const select = el('select', { class: 'select', onchange: event => setValue(field.id, event.target.value ? [event.target.value] : undefined) },
-      el('option', { value: '' }, 'Necompletat'),
-      ...options.map(option => el('option', { value: option.id, selected: selectedIds[0] === option.id }, option.label)));
-    return el('label', { class: 'observation-answer-field' }, el('span', {}, label), select);
-  }
-  const checks = options.map(option => el('label', {},
-    el('input', { type: 'checkbox', checked: selectedIds.includes(option.id), onchange: event => {
-      const current = values[field.id];
-      const selected = new Set(Array.isArray(current) ? current : []);
-      if (event.target.checked) selected.add(option.id);
-      else selected.delete(option.id);
-      setValue(field.id, selected.size ? [...selected] : undefined);
-    }}), option.label));
-  return el('fieldset', { class: 'observation-answer-field' },
-    el('legend', {}, label), el('div', { class: 'structured-checks' }, ...checks));
+  if(stacked)document.body.append(dialog);
+  if(!dialog.open)dialog.showModal();
+  dialog.addEventListener('close',closed);
+  modalCleanup.set(dialog,dispose);
+  return dialog;
 }

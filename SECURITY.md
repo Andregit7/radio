@@ -8,6 +8,10 @@ The application's requests are reads of its own files, of the optional configura
 
 The data is protected by the browser's origin rules. The application does not claim to withstand a compromised browser or new malicious code published later on the same origin. A check of the repository must be correlated with the bytes delivered and with the active Worker.
 
+## Private release testing
+
+The release preview binds to `127.0.0.1`, requires the numeric loopback Host, and serves only manifest-verified staged bytes via GET/HEAD. It has no deploy, upload, filesystem browsing or proxy endpoint. Use a separate QA browser profile; the preview origin differs from the public origin. Study and Studio share one origin on Pages and on preview, so paths are not a security boundary. The app can still make read-only requests to the public official course feed. Preview is not an air-gapped test or a general-purpose hosting server.
+
 ## Untrusted data
 
 Import validates the ZIP structure, limits, paths, duplicates, compression method, local/central headers, overlaps, CRC and the actual number of decompressed bytes. ZIP operations run in a terminable Worker. Only approved image and data formats are accepted. No file from the archive is extracted to the user's disk or executed.
@@ -34,4 +38,4 @@ Backup files are ordinary downloads, not encrypted by the application. Local sto
 4. Inspect Network on import, answer, backup and after enabling airplane mode.
 5. Check the applications on distinct origins and check the active Worker, not only the source on the server.
 
-A static audit or an AI opinion cannot guarantee the absence of any vulnerability. The initial version has logic, data and archive tests; actual testing in browsers and on devices is documented separately in `docs/verification.md`.
+A static audit or an AI opinion cannot guarantee the absence of any vulnerability. Logic, data, archive, preview and native browser tests have distinct coverage; see `docs/verification.md` for current verification procedures and limitations.

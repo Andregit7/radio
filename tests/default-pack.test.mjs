@@ -59,7 +59,7 @@ test('checks use fresh subpath-aware metadata and downloads reject wrong bytes b
   response=Response.json(manifest);
   assert.deepEqual(await fetchDefaultPackManifest(base),manifest);
   const [manifestURL,manifestOptions]=fetcher.mock.calls[0].arguments;
-  assert.equal(manifestURL.href,`${base}default-pack.json`);
+  assert.equal(/** @type {URL} */ (manifestURL).href,`${base}default-pack.json`);
   assert.equal(manifestOptions.cache,'no-store');
   assert.equal(manifestOptions.credentials,'omit');
   assert.equal(manifestOptions.redirect,'error');
@@ -79,7 +79,7 @@ test('checks use fresh subpath-aware metadata and downloads reject wrong bytes b
   const blob=await downloadDefaultPack(base,manifest);
   assert.deepEqual(new Uint8Array(await blob.arrayBuffer()),archive);
   const [archiveURL,archiveOptions]=fetcher.mock.calls.at(-1).arguments;
-  assert.equal(archiveURL.href,`${base}${manifest.path}`);
+  assert.equal(/** @type {URL} */ (archiveURL).href,`${base}${manifest.path}`);
   assert.equal(archiveOptions.credentials,'omit');
   assert.equal(archiveOptions.redirect,'error');
   for(const wrong of [[1,2],[1,2,3,4],[1,2,4]]){

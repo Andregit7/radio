@@ -133,13 +133,15 @@ test('v2 pack roundtrip preserves choices in independent nested observation grou
   assert.deepEqual(clean.cases[0].structured.observations[0],row);
   assert.deepEqual(validatePack(parseJSON(JSON.stringify(clean))).pack,clean);
 
-  for(const [change,message] of [
+  /** @type {Array<[(arg: any) => void, RegExp]>} */
+  const cases = [
     [({field})=>{field.groups[0].id=field.id;},/duplicate/],
     [({observation})=>{observation.values.side=['left','right'];},/singură variantă/],
     [({observation})=>{observation.values.side=['apical'];},/invalide/],
     [({observation})=>{observation.values.distribution=['apical'];},/invalide/],
     [({field})=>{field.groups[1].groups=[];},/variantă sau un subgrup/],
-  ]){
+  ];
+  for(const [change,message] of cases){
     const invalid=structuredClone(raw);
     change({field:invalid.curriculum.chapterBanks[0].sections.findings.types[0].fields[0],observation:invalid.cases[0].structured.observations[0]});
     assert.throws(()=>validatePack(invalid),message);

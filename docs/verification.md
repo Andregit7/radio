@@ -1,5 +1,19 @@
 # Verification
 
+## Two gates, two audiences
+
+`npm run check` validates **sources**. It must pass on a fresh tracked checkout with no
+generated distribution present: syntax, named exports, local dependencies, source assets,
+manifest scope, service-worker shell inputs, and the byte-for-byte Studio mirror. The one
+generated shell entry it tolerates is `./release.json`, which cannot exist before the first
+release.
+
+`npm run check:release` validates the **generated build**. It must fail until
+`npm run release` has run, and it checks manifest identity, build id, service-worker stamp,
+expected file set, per-file digests, and the bytes actually staged under `releases/`.
+
+Run in this order: `npm run prepare:studio` → `npm test` → `npm run check` → `npm run release` → `npm run check:release` → native regression suites → `npm run preview` (private acceptance) → `npm run deploy -- --dry-run`. Deploy publicly only after acceptance.
+
 ## Verified automatically
 
 - Review scheduling, exam selection, Romanian search and legacy diagnosis keywords.
@@ -8,20 +22,37 @@
 - Stored and deflate ZIPs produced independently with Python, binary export and import, and rejection of corrupted or invalid archives.
 - The complete course pack when available. Pack counts are recorded in `starter-pack/build-report.json`.
 - Static checks for syntax, local imports, CSP, cache files, manifests and shared-module identity.
+- Restore identity allocation: a separate slot per embedded installation, learning remapped by exact prefix, skipped sources leaving no key behind, and slot exhaustion reported before any write.
 
-The exact commands and the result of the last run are in `verification-results.json` in the project distribution.
+`npm run verify` writes Node/source-check results to `verification-results.json` (excluded from staged releases). It does not execute the native browser suites. Preserve their raw outputs and exit codes separately. A skipped course-asset test is not a pass; rerun with the original course ZIP in `starter-pack/radiografii-explicate.study.zip`.
 
-## Verified in the browser
+## Native browser gates
 
-The project harness `dist/checks.html` passed in headless Chrome against the build IDs recorded in `docs/browser-checks.json`. That file also records the separate Studio authoring and appearance smoke checks.
+These are executable Chrome/CDP drivers using isolated browser profiles. Run after generating a release; use the documented `CHROME_PATH` environment variable when Chrome is not at the default Windows path. Start both dev servers for the source checks. For staged checks, use isolated HTTP servers rooted at the actual staged directories (not the editable source); the guarded update verifier can arrange these automatically. Most existing drivers expect distinct origins at root paths; the new preview-specific driver checks the shared-origin Pages layout separately.
 
-This is desktop-browser evidence, not a substitute for the manual matrix below. Installation on Windows, Android, iOS and macOS, airplane mode and consumption on modest phones remain to be verified.
+| Driver | Coverage |
+|---|---|
+| `node tools/regress-adversarial.mjs` | adverse Study and Studio data/workflows |
+| `npm run regress:browser` | maintained native storage, restore, save queues, sessions and update guard |
+| `node tools/regress-checks-page.mjs` | development-only checks page, temporary IndexedDB |
+| `node tools/regress-ui-adversarial.mjs` | actual UI operation and race checks |
+| `node tools/regress-v5.mjs` | backup asset paths and generation-aware persistence, bookmark boundaries |
+| `node tools/regress-onboarding.mjs` | fresh/replayed/skipped tours, settings build IDs, mobile viewport and editor tour |
+| `npm run regress:workers` | two-build worker migration and offline reload in an isolated Pages-shaped fixture |
+| `npm run regress:preview` | actual private preview: correct per-app worker/controller, active and latest build IDs, companion links, returning to Study |
+
+Read each runner's options before passing custom URLs/output paths. The preview driver starts and stops its own verified snapshot server on a temporary port, with no external deployment and no real user profile. The HTTP tests in `tests/preview.test.mjs` run via `npm test`; they prove exact staged bytes, port and path controls, immutable serving and failure/refusal behavior independently of Chrome.
+
+`docs/browser-checks.json` is historical measured evidence for the build IDs inside it. `verification-results.json` may report that evidence as stale. Do not update either manually or claim that an old run covers the current source. Native desktop tests and emulated mobile viewports do not establish physical-device UX, installation or memory/performance behavior.
 
 ## Manual checklist before distribution to colleagues
 
 | Check | Expected result |
 |---|---|
-| Fresh Study launch | Empty library, no account or permission prompts; RadioEasy brand |
+| Fresh Study/Studio launch | Empty library/landing, no account or permission prompts; main tour is offered, skip explains replay; next/back/spotlight do not mutate data |
+| Date & setări | Both apps show active/latest build IDs, replay, installation and appearance; Study alone shows learning backup/reset |
+| Studio first editor | Editor tour explains autosave, validation, export and Study import; replay/skip remain usable |
+| Private preview | Printed IDs match both settings pages; companion links stay local and the public site is unchanged |
 | Course pack import | Cases and chapters match the starter pack report. Images and notes open |
 | First case, linked observation | Selecting the text highlights the ellipse and vice versa |
 | Wheel zoom and orientation change | Zoom follows the pointer, and each annotation stays on the same region |

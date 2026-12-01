@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { advanceSession, assessmentMean, availableExercises, canonicalDiagnosisLabels,
+import { DEFAULT_INTERPRETATION_TARGET, advanceSession, assessmentMean, availableExercises, canonicalDiagnosisLabels,
   finishSessionEarly, interpretationExercise, receivedAnswers, recordSelfAssessment,
-  selfAssessmentItems, sessionAnswer, validNoteScore } from '../dist/js/exercises.js';
-import { questionSignature, availableQuestions, progressKey } from '../dist/js/core.js';
+  selfAssessmentItems, sessionAnswer, validInterpretationTarget, validNoteScore } from '../dist/js/exercises.js';
+import { questionSignature, availableQuestions, progressKey, matchingProgress } from '../dist/js/core.js';
 import { validateLearning } from '../dist/js/storage.js';
 
 const sampleCase = {
@@ -71,6 +71,24 @@ test('numeric assessments preserve zero, calculate a mean and schedule the next 
   assert.equal(next.attempts, 2);
   assert.equal(next.correct, 1);
   assert.equal(next.lastCorrect, true);
+
+  assert.equal(DEFAULT_INTERPRETATION_TARGET, 8);
+  assert.equal(validInterpretationTarget(5), true);
+  assert.equal(validInterpretationTarget(10), true);
+  assert.equal(validInterpretationTarget(4), false);
+  const partial = [{ id: 'a', score: 9 }, { id: 'b', score: 8 }, { id: 'c', score: 8 }];
+  assert.equal(recordSelfAssessment(null, partial, 1000, 8).lastCorrect, true);
+  assert.equal(recordSelfAssessment(null, partial, 1000, 9).lastCorrect, false);
+});
+
+test('editing interpretation note text invalidates previous self-assessment progress', () => {
+  const q1 = interpretationExercise(sampleCase);
+  const modified = structuredClone(sampleCase);
+  modified.sections[2].items[0].text = 'Opacitate bazală dreaptă';
+  const q2 = interpretationExercise(modified);
+  const record = { signature: questionSignature(q1), attempts: 1 };
+  assert.equal(matchingProgress(record, q1), record);
+  assert.equal(matchingProgress(record, q2), null);
 });
 
 test('learning backup validates and restores each note score and still reads legacy assessments', () => {
@@ -81,7 +99,7 @@ test('learning backup validates and restores each note score and still reads leg
   const backup = { format: 'radiology-learning-backup', version: 1, createdAt: 1000, packs: [],
     selfAssessments: { [key]: record } };
   assert.deepEqual(validateLearning(JSON.parse(JSON.stringify(backup))).selfAssessments[key].scores, scores);
-  const { scores: priorScores, ...legacy } = record;
+  const { scores: _priorScores, ...legacy } = record;
   assert.deepEqual(validateLearning({ ...backup, selfAssessments: { [key]: legacy } }).selfAssessments[key], legacy);
   for (const invalid of [[], [...scores.slice(0, -1), { ...scores[0] }],
     scores.map(row => ({ ...row, score: 11 })), scores.map(row => ({ ...row, score: String(row.score) }))]) {

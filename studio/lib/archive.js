@@ -1,4 +1,4 @@
-export function archiveJob(action,payload,onProgress=()=>{},signal) {
+export function archiveJob(action,payload,onProgress=_p=>{},signal=undefined) {
   return new Promise((resolve,reject)=>{
     const worker=new Worker(new URL('./archive-worker.js',import.meta.url),{type:'module'});
     let finished=false;

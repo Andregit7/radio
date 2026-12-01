@@ -1,4 +1,7 @@
-import { SECTION_LABELS, availableQuestions, scheduleReview } from './core.js';
+import { SECTION_LABELS, availableQuestions, contentDigest, scheduleReview } from './core.js';
+
+export const DEFAULT_INTERPRETATION_TARGET = 8;
+export const validInterpretationTarget = value => Number.isInteger(value) && value >= 5 && value <= 10;
 
 export const EXERCISE_LABELS = Object.freeze({
   catalogue: 'Diagnostic',
@@ -27,6 +30,7 @@ export function presentSections(caseData) {
 export function interpretationExercise(caseData) {
   const sections = presentSections(caseData);
   if (!sections.length) return null;
+  const items = sections.flatMap(section => section.items);
   return {
     id: `interpretation:${caseData.id}`,
     kind: 'interpretation',
@@ -35,7 +39,8 @@ export function interpretationExercise(caseData) {
     sectionId: 'interpretation',
     prompt: 'Interpretează radiografia.',
     sections: sections.map(section => ({ id: section.id, label: section.label || SECTION_LABELS[section.id] })),
-    itemIds: sections.flatMap(section => section.items.map(item => item.id)),
+    itemIds: items.map(item => item.id),
+    noteDigest: contentDigest(JSON.stringify(items.map(item => item.text.trim()))),
   };
 }
 
@@ -53,6 +58,10 @@ export function availableExercises(pack, { chapterIds = [] } = {}) {
       kind: 'catalogue',
       prompt: SECTION_PROMPTS.diagnosis,
       correctOptionIds: [],
+      // The reference notes are the only content this question has, so they are
+      // the fingerprint: editing them must invalidate a previous result.
+      referenceNotes: presentSections(item).find(section => section.id === 'diagnosis').items
+        .map(row => row.text.trim()).filter(Boolean),
     });
   }
   return { catalogue, interpretation: cases.map(interpretationExercise).filter(Boolean) };
@@ -70,10 +79,17 @@ export function assessmentMean(scores) {
   return scores.reduce((sum, row) => sum + row.score, 0) / scores.length;
 }
 
-export function recordSelfAssessment(previous, scores, now = Date.now()) {
+export function recordSelfAssessment(previous, scores, now = Date.now(), target = DEFAULT_INTERPRETATION_TARGET) {
+  const threshold = validInterpretationTarget(target) ? target : DEFAULT_INTERPRETATION_TARGET;
+  if (!Array.isArray(scores) || !scores.length) throw new Error('Autoevaluarea are nevoie de cel puțin un punct notat.');
+  if (!scores.every(row => row && typeof row.id === 'string' && validNoteScore(row.score))) {
+    throw new Error('Notele autoevaluării sunt invalide.');
+  }
   const identified = scores.filter(row => row.score === 10).length;
+  const sum = scores.reduce((total, row) => total + row.score, 0);
+  const passed = scores.length > 0 && sum >= threshold * scores.length;
   return {
-    ...scheduleReview(previous, identified === scores.length, now),
+    ...scheduleReview(previous, passed, now),
     identified,
     total: scores.length,
     selfAssessed: true,

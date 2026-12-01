@@ -45,8 +45,8 @@ test('changing shape keeps the linked mark and produces exportable geometry', ()
 
 test('legacy annotation review status is stripped instead of rejected', () => {
   const row = { ...ids, shape: 'ellipse', cx: .4, cy: .5, rx: .1, ry: .2, reviewStatus: 'reviewed' };
-  assert.equal(validate(row).reviewStatus, undefined);
-  assert.equal(validate({ ...row, reviewStatus: 'draft' }).reviewStatus, undefined);
+  assert.equal(/** @type {any} */ (validate(row)).reviewStatus, undefined);
+  assert.equal(/** @type {any} */ (validate({ ...row, reviewStatus: 'draft' })).reviewStatus, undefined);
 });
 
 test('display numbers follow linked interpretations across the case images', () => {

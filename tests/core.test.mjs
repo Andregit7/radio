@@ -50,6 +50,39 @@ test('changed answer keys invalidate scheduling but stable option order does not
   assert.equal(matchingProgress(record,{...q,options:[...q.options].reverse()}),record);
   assert.equal(matchingProgress(record,{...q,correctOptionIds:['y']}),null);
 });
+test('a note-only diagnosis is fingerprinted by its reference notes',()=>{
+  const noteOnly={...question('diagnosis:c1'),id:'diagnosis:c1',correctOptionIds:[],referenceNotes:['Opacitate bazală','Retracție']};
+  const signature=questionSignature(noteOnly);
+  assert.notEqual(signature,questionSignature({...noteOnly,referenceNotes:['Altă notă']}));
+  assert.notEqual(signature,questionSignature({...noteOnly,referenceNotes:['Opacitate bazală']}));
+  // Whitespace at the boundary and empty notes do not change the fingerprint.
+  assert.equal(signature,questionSignature({...noteOnly,referenceNotes:['  Opacitate bazală ','','Retracție  ']}));
+  // Two different cases with the same prompt no longer collide.
+  assert.notEqual(signature,questionSignature({...question('diagnosis:c2'),id:'diagnosis:c2',correctOptionIds:[],referenceNotes:['Altceva']}));
+  // A long reference still produces a signature learning validation accepts.
+  const long={...noteOnly,referenceNotes:['x'.repeat(19000),'y'.repeat(19000)]};
+  assert.ok(questionSignature(long).length<=20000);
+  assert.equal(matchingProgress({signature},noteOnly)?.signature,signature);
+  assert.equal(matchingProgress({signature},long),null);
+});
+test('a catalogue grade follows the displayed diagnosis when its ID stays the same', () => {
+  const pack = {
+    diagnoses: [{ id: 'dx', label: 'Original label' }],
+    cases: [{ id: 'c1', chapterId: 'respiratory', diagnosisIds: ['dx'], sections: [] }],
+  };
+  const question = () => availableQuestions(pack, null, { kind: 'catalogue' })[0];
+  const labelGrade = { signature: questionSignature(question()) };
+  pack.diagnoses[0].label = 'Corrected label';
+  assert.equal(matchingProgress(labelGrade, question()), null);
+
+  const note = { id: 'n1', text: 'Diagnosis in the notes' };
+  pack.cases[0].sections.push({ id: 'diagnosis', items: [note] });
+  const noteGrade = { signature: questionSignature(question()) };
+  pack.diagnoses[0].label = 'Another catalogue edit';
+  assert.equal(matchingProgress(noteGrade, question()), noteGrade);
+  note.text = 'Corrected diagnosis in the notes';
+  assert.equal(matchingProgress(noteGrade, question()), null);
+});
 test('generated case names number by position or per diagnosis, in list order',()=>{
   const catalogue=[{id:'a',label:'Fibrom osos'},{id:'b',label:'Rinichi în potcoavă'}];
   const cases=[
@@ -71,10 +104,25 @@ test('generated case names number by position or per diagnosis, in list order',(
   assert.equal(caseTitle({label:'x'.repeat(400)},7).length,200);
 });
 
-test('a case label pairs its generated name with the catalogue diagnosis',()=>{
-  const pack={diagnoses:[{id:'a',label:'Fibrom osos'}],cases:[{id:'p1',title:'Cazul 01',diagnosisIds:['a']},{id:'p2',title:'Cazul 02',diagnosisIds:[]}]};
+test('a case label pairs its generated name with the catalogue diagnoses',()=>{
+  const pack={diagnoses:[{id:'a',label:'Fibrom osos'},{id:'b',label:'Chist osos'}],cases:[{id:'p1',title:'Cazul 01',diagnosisIds:['a']},{id:'p2',title:'Cazul 02',diagnosisIds:[]},{id:'p3',title:'Cazul 03',diagnosisIds:['a','b']}]};
   assert.equal(caseLabel(pack,pack.cases[0]),'Cazul 01 · Fibrom osos');
   assert.equal(caseLabel(pack,pack.cases[1]),'Cazul 02');
+  assert.equal(caseLabel(pack,pack.cases[2]),'Cazul 03 · Fibrom osos; Chist osos');
+});
+
+test('written questions live in the short pool and carry their own signature',()=>{
+  const pack={cases:[{id:'p001',chapterId:'respiratory',diagnosisIds:['endo'],sections:[]}]};
+  const bank={items:[
+    {id:'w1',caseId:'p001',kind:'written',sectionId:'findings',prompt:'Explică opacitatea.',rubric:'Topografie, contur, mărime.'},
+    {id:'m1',caseId:'p001',kind:'mcq',sectionId:'findings',prompt:'Ce observi?',options:[{id:'a',label:'A'},{id:'b',label:'B'}],correctOptionIds:['a']},
+  ]};
+  const short=availableQuestions(pack,bank,{kind:'mixed'});
+  assert(short.some(row=>row.kind==='written'&&row.id==='w1'));
+  assert(short.some(row=>row.kind==='mcq'&&row.id==='m1'));
+  assert.equal(availableQuestions(pack,bank,{kind:'mcq'}).some(row=>row.kind==='written'),false);
+  const w=short.find(row=>row.kind==='written');
+  assert.notEqual(questionSignature(w),questionSignature({...w,rubric:'Alt barem'}));
 });
 
 test('every authored question is eligible; a missing diagnosis stays study-only; mixed avoids duplicate diagnosis tasks',()=>{
@@ -83,4 +131,10 @@ test('every authored question is eligible; a missing diagnosis stays study-only;
   assert.equal(availableQuestions(pack,bank,{kind:'catalogue'}).length,1);
   assert.equal(availableQuestions(pack,bank,{kind:'mixed'}).length,2);
   assert.equal(availableQuestions(pack,bank,{kind:'mcq'}).length,3);
+});
+
+test('Romanian case counts use the singular and the counting preposition',async()=>{
+  const {caseCount}=await import('../dist/js/core.js');
+  assert.deepEqual([0,1,2,19,20,21,100,101].map(caseCount),
+    ['0 cazuri','1 caz','2 cazuri','19 cazuri','20 de cazuri','21 de cazuri','100 de cazuri','101 cazuri']);
 });

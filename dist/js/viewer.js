@@ -8,9 +8,11 @@ export function radiographTools(stage, { canZoom, zoom, onMarksChange, buttonCla
   const marksButton = button([icon('eye', 17), 'Repere'], () => onMarksChange(!visible), buttonClass, { 'aria-pressed': 'false' });
   stage.addEventListener('wheel', event => {
     if (!event.deltaY || !canZoom()) return;
-    event.preventDefault();
     const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1);
-    zoom(Math.min(1.25, Math.max(.8, Math.exp(-delta * .0015))), event);
+    // Only consume the wheel when the zoom actually changes. At 100% a downward
+    // wheel used to preventDefault with no effect, trapping the whole page.
+    if (zoom(Math.min(1.25, Math.max(.8, Math.exp(-delta * .0015))), event) === false) return;
+    event.preventDefault();
   }, { passive: false });
   return {
     marksButton,
@@ -24,9 +26,12 @@ export function radiographTools(stage, { canZoom, zoom, onMarksChange, buttonCla
   };
 }
 
-export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=()=>{}, exercise=null, comparisons=[], compact=false,
-  mode='fit', onModeChange=()=>{}, loadAsset=async path=>(await import('./storage.js')).assetBlob(record,path),
-  initialImageId, initialComparisonId, singleImageId, initiallyHidden=false }={}) {
+// `loadAsset(path)` is supplied by each host: Study reads IndexedDB, Studio reads
+// its draft, the browser harness reads fixtures. The viewer stays host-neutral.
+export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=_id=>{}, exercise=null, comparisons=[], compact=false,
+  mode='fit', onModeChange=_mode=>{}, loadAsset=undefined,
+  initialImageId=undefined, initialComparisonId=undefined, singleImageId=undefined, initiallyHidden=false }={}) {
+  if (typeof loadAsset !== 'function') throw new Error('Vizualizatorul are nevoie de un încărcător de imagini.');
   const primary = caseData.images.filter(image => image.role !== 'comparison');
   const singleImage=caseData.images.find(row=>row.id===singleImageId);
   const images=singleImage ? [singleImage] : primary.length ? primary : caseData.images.slice(0, 1);
@@ -36,8 +41,9 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
   const regionLabels=new Map((exercise?.regions || []).map(region=>[region.annotationId,region.label]));
   let image=images.find(row=>row.id===initialImageId) || images[0],url,disposed=false,zoom=1,showAll=allowAnnotations&&!initiallyHidden,loadId=0;
   let activeItem=null,activeAnnotation=null;
-  let displayMode=viewerMode(mode),naturalWidth=0,naturalHeight=0,appliedWidth=0,appliedHeight=0,resizeObserver=null,pan=null;
+  let displayMode=viewerMode(mode),naturalWidth=0,naturalHeight=0,appliedWidth=0,appliedHeight=0,resizeObserver=null,pan=null,pinch=null;
   let labelWidth=0,labelHeight=0;
+  const pointers=new Map();
   const marks=[];
   const picture=el('img',{class:'radiograph',alt:`Radiografie: ${caseData.title}`,draggable:'false'});
   const overlay=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -56,6 +62,21 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     if(!showAll || (appliedWidth===labelWidth && appliedHeight===labelHeight))return;
     labelWidth=appliedWidth;labelHeight=appliedHeight;
     placeAnnotationLabels(marks,appliedWidth,appliedHeight,{neutral:Boolean(exercise)});
+  }
+  // The SVG spans a 1000-unit viewBox stretched over the image box, so a fixed
+  // radius shrinks to unreadable digits in the compact comparison panels. Scale
+  // the badge until its on-screen size is roughly constant.
+  function syncBadgeScale(){
+    const scale=Math.max(.75,Math.min(5,appliedWidth ? 625/appliedWidth : 1));
+    for(const circle of overlay.querySelectorAll('.annotation-number')){
+      const text=/** @type {SVGTextElement | null} */ (circle.nextElementSibling);
+      const label=text?.textContent||'';
+      circle.setAttribute('r',String(Math.max(24,Math.ceil(label.length*7.5+5))*scale));
+      if(text){
+        text.style.fontSize=`${25*scale}px`;
+        text.setAttribute('dy',String(8*(scale-1)));
+      }
+    }
   }
   function stageFocus(){
     const box=stage.getBoundingClientRect(),area=canvas.getBoundingClientRect();
@@ -78,28 +99,33 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
       stage.scrollTop=focus.y*height-boxHeight/2;
     }
     stage.classList.toggle('pannable',overflowing());
+    syncBadgeScale();
   }
   function setZoom(value){
-    const next=Math.max(1,Math.min(3,Math.round(value*4)/4));
-    if(next===zoom)return;
+    // Full precision internally; only the percentage label is rounded.
+    const next=Math.max(1,Math.min(3,value));
+    if(Math.abs(next-zoom)<1e-6)return;
     zoom=next;zoomLabel.textContent=`${Math.round(zoom*100)}%`;applySize(true);
   }
   function zoomAt(clientX,clientY,factor){
-    const next=Math.max(1,Math.min(3,Math.round(zoom*factor*100)/100));
-    if(next===zoom)return;
+    // Keep the unrounded factor: many small wheel events must accumulate
+    // instead of being rounded away at every step.
+    const next=Math.max(1,Math.min(3,zoom*factor));
+    if(Math.abs(next-zoom)<1e-6)return false;
     const before=canvas.getBoundingClientRect();
-    if(!before.width || !before.height)return;
+    if(!before.width || !before.height){zoom=next;applySize();return true;}
     const anchor={x:(clientX-before.left)/before.width,y:(clientY-before.top)/before.height};
     zoom=next;zoomLabel.textContent=`${Math.round(zoom*100)}%`;applySize();
     const after=canvas.getBoundingClientRect();
     stage.scrollLeft+=anchor.x*after.width+after.left-clientX;
     stage.scrollTop+=anchor.y*after.height+after.top-clientY;
+    return true;
   }
   function resetView(){
     zoom=1;zoomLabel.textContent='100%';applySize();stage.scrollTo(0,0);
   }
-  const fitButton=button('Fit',()=>setMode('fit'),'viewer-tool mode-button',{'aria-pressed':'true',title:'Întreaga imagine, încadrată în vizualizator'});
-  const fillButton=button('Fill',()=>setMode('fill'),'viewer-tool mode-button',{'aria-pressed':'false',title:'Imaginea umple vizualizatorul; derulează sau trage pentru rest'});
+  const fitButton=button('Încadrează',()=>setMode('fit'),'viewer-tool mode-button',{'aria-pressed':'true',title:'Întreaga imagine, încadrată în vizualizator'});
+  const fillButton=button('Umple',()=>setMode('fill'),'viewer-tool mode-button',{'aria-pressed':'false',title:'Imaginea umple vizualizatorul; derulează sau trage pentru rest'});
   function syncMode(){
     const fill=displayMode==='fill';
     fitButton.setAttribute('aria-pressed',String(!fill));fillButton.setAttribute('aria-pressed',String(fill));
@@ -113,13 +139,38 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     onModeChange(value);
   }
 
+  function releaseCapture(event){
+    if(pan && event && event.pointerId===pan.id){
+      pan=null;stage.classList.remove('panning');
+    }
+  }
   function endPan(event){
+    if(event){
+      pointers.delete(event.pointerId);
+      if(pointers.size<2 && pinch){pinch=null;stage.classList.remove('pinching');}
+    }
     if(!pan || (event && event.pointerId!==pan.id))return;
     const id=pan.id;pan=null;stage.classList.remove('panning');
     try{if(stage.hasPointerCapture(id))stage.releasePointerCapture(id);}catch{}
   }
   stage.addEventListener('pointerdown',event=>{
-    if(!event.isPrimary || event.button!==0 || disposed)return;
+    if(disposed)return;
+    if(event.pointerType==='touch'){
+      pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      if(pointers.size===2 && naturalWidth){
+        endPan();
+        const [a,b]=[...pointers.values()];
+        const dist=Math.hypot(b.x-a.x,b.y-a.y);
+        if(dist>4){
+          pinch={dist,midX:(a.x+b.x)/2,midY:(a.y+b.y)/2};
+          stage.classList.add('pinching');
+          try{stage.setPointerCapture(event.pointerId);}catch{}
+          event.preventDefault();
+          return;
+        }
+      }
+    }
+    if(!event.isPrimary || event.button!==0)return;
     if(event.target?.closest?.('.annotation'))return;
     if(!overflowing())return;
     pan={id:event.pointerId,x:event.clientX,y:event.clientY,left:stage.scrollLeft,top:stage.scrollTop};
@@ -128,6 +179,19 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     event.preventDefault();
   });
   stage.addEventListener('pointermove',event=>{
+    if(pointers.has(event.pointerId))pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+    if(pinch && pointers.size===2){
+      const [a,b]=[...pointers.values()];
+      const dist=Math.hypot(b.x-a.x,b.y-a.y),midX=(a.x+b.x)/2,midY=(a.y+b.y)/2;
+      if(dist>4 && pinch.dist>4){
+        stage.scrollLeft-=midX-pinch.midX;
+        stage.scrollTop-=midY-pinch.midY;
+        zoomAt(midX,midY,dist/pinch.dist);
+        pinch={dist,midX,midY};
+      }
+      event.preventDefault();
+      return;
+    }
     if(!pan || event.pointerId!==pan.id)return;
     stage.scrollLeft=pan.left-(event.clientX-pan.x);
     stage.scrollTop=pan.top-(event.clientY-pan.y);
@@ -135,7 +199,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
   });
   stage.addEventListener('pointerup',endPan);
   stage.addEventListener('pointercancel',endPan);
-  stage.addEventListener('lostpointercapture',endPan);
+  stage.addEventListener('lostpointercapture',releaseCapture);
   canvas.addEventListener('dragstart',event=>event.preventDefault());
 
   const handleResize=()=>{if(!disposed)applySize(true);};
@@ -159,7 +223,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     stageFrame,
     el('div',{class:'viewer-controls'},
       compact?null:el('div',{class:'mode-controls',role:'group','aria-label':'Mod de afișare'},fitButton,fillButton),
-      compact?null:el('div',{class:'zoom-controls'},button('−',()=>setZoom(zoom-.25),'viewer-tool',{'aria-label':'Micșorează imaginea'}),zoomLabel,button('+',()=>setZoom(zoom+.25),'viewer-tool',{'aria-label':'Mărește imaginea'}),button('Reset',resetView,'viewer-tool')),
+      compact?null:el('div',{class:'zoom-controls'},button('−',()=>setZoom(zoom-.25),'viewer-tool',{'aria-label':'Micșorează imaginea'}),zoomLabel,button('+',()=>setZoom(zoom+.25),'viewer-tool',{'aria-label':'Mărește imaginea'}),button('Resetează',resetView,'viewer-tool')),
       el('div',{class:'viewer-extra'},tools.marksButton,compact?null:fullscreen)));
   const primaryTabs=images.length>1 ? images.map((item,index)=>button(`Imaginea ${index+1}`,()=>{
     image=item;
@@ -185,6 +249,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
       button('›',()=>cycle(1),'viewer-tool',{'aria-label':'Stratul următor',title:'Stratul următor ]','aria-keyshortcuts':']'})));
     root.addEventListener('keydown',event=>{
       if (event.altKey || event.ctrlKey || event.metaKey || event.target===layerSelect) return;
+      if(event.target===stage && stage.scrollWidth>stage.clientWidth+1 && ['ArrowLeft','ArrowRight'].includes(event.key))return;
       const previous=event.key==='[' || (event.target===stage && event.key==='ArrowLeft');
       const next=event.key===']' || (event.target===stage && event.key==='ArrowRight');
       if (!previous && !next) return;
@@ -273,6 +338,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
     }
     refresh();
     layoutLabels();
+    syncBadgeScale();
   }
   function showLinkedImage(matches){
     if(marks.some(({row})=>matches(row)))return;
@@ -298,13 +364,16 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
   }
   async function load(path){
     const current=++loadId;
+    naturalWidth=0;naturalHeight=0;appliedWidth=0;appliedHeight=0;
+    if(url){URL.revokeObjectURL(url);url=null;}
+    picture.removeAttribute('src');
     loading.textContent='Se încarcă imaginea.';
     loading.hidden=false;
     try{
       const blob=await loadAsset(path);
       if(disposed || current!==loadId)return;
       if(!blob)throw new Error('Imaginea lipsește. Reimportă pachetul original.');
-      if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
+      url=URL.createObjectURL(blob);
       picture.onload=()=>{
         if(disposed || current!==loadId)return;
         loading.hidden=true;
@@ -317,7 +386,7 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
         loading.textContent='Imaginea nu poate fi afișată. Reimportă pachetul.';
       };
       picture.src=url;
-    }catch(error){if(!disposed && current===loadId)loading.textContent=error.message;}
+    }catch(error){if(!disposed && current===loadId){loading.hidden=false;loading.textContent=error.message;}}
   }
   syncMode();
   const initialComparison=caseData.images.find(row=>row.id===initialImageId && row.role==='comparison');
@@ -334,11 +403,11 @@ export function imageViewer(record, caseData, { allowAnnotations=true, onSelect=
       if(!allowAnnotations)return;
       activeAnnotation=annotationOrder.find(row=>row.id===id);
       activeItem=null;
-      if(activeAnnotation)showLinkedImage(row=>row===activeAnnotation);
-      refresh();
+      if(activeAnnotation){if(!exercise)showAll=true;showLinkedImage(row=>row===activeAnnotation);}
+      refresh();layoutLabels();
     },
     destroy(){
-      disposed=true;resizeObserver?.disconnect();resizeObserver=null;window.removeEventListener('resize',handleResize);endPan();
+      disposed=true;resizeObserver?.disconnect();resizeObserver=null;window.removeEventListener('resize',handleResize);pointers.clear();pinch=null;endPan();
       if(url)URL.revokeObjectURL(url);
       for(const {viewer} of comparisonViewers.values())viewer.destroy();
       comparisonViewers.clear();

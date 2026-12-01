@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.0.3';
 export const DAY = 86_400_000;
 export const SECTION_LABELS = Object.freeze({
   examination: 'Tipul examinării', projection: 'Incidență', findings: 'Semiologie',
@@ -38,24 +38,65 @@ export function shuffled(values, random = Math.random) {
 }
 
 export const progressKey = (packId, questionId, kind = 'catalogue') => `${packId}|${questionId}|${kind}`;
+
+// A bounded, deterministic content digest. It must fit `validateLearning`
+// (signature <= 20000 chars) even for a long reference, and it must be stable
+// across sessions, so it is a plain FNV-1a over UTF-16 code units.
+export function contentDigest(text) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `${hash.toString(16).padStart(8, '0')}:${text.length}`;
+}
+
+// Note-only diagnosis questions carry their reference notes instead of answer
+// IDs. Trimmed, ordered, empties dropped: a reworded reference invalidates the
+// record, a change elsewhere does not.
+export function referenceSignature(notes) {
+  const normalised = (notes || []).map(note => String(note ?? '').trim()).filter(Boolean);
+  return JSON.stringify(['notes', contentDigest(JSON.stringify(normalised)), normalised.length]);
+}
+
 export function questionSignature(question) {
   // The catalogue/MCQ output stays byte-identical so v0.1.0 progress survives.
   if(question.kind==='structured')
     return question.signature || JSON.stringify(['structured',question.caseId,question.steps]);
   if(question.kind==='written')
     return JSON.stringify(['written',question.caseId,question.sectionId,question.prompt,question.rubric]);
-  if(question.kind==='interpretation')
-    return JSON.stringify(['interpretation',question.sectionId,question.prompt,[...question.itemIds].sort()]);
+  if(question.kind==='interpretation'){
+    const itemIds=[...question.itemIds].sort();
+    const signature=JSON.stringify(['interpretation',question.sectionId,question.prompt,itemIds,...(question.noteDigest?[question.noteDigest]:[])]);
+    // Keep existing progress byte-identical for normal cases, but never let a
+    // pathological case produce a signature the backup validator must reject.
+    if(signature.length<=19000)return signature;
+    return JSON.stringify(['interpretation',question.sectionId,question.prompt,contentDigest(JSON.stringify(itemIds)),itemIds.length,...(question.noteDigest?[question.noteDigest]:[])]);
+  }
   if(question.kind==='regions')
     return JSON.stringify(['regions',question.sectionId,question.prompt,
       [...question.regions].sort((a,b)=>a.annotationId.localeCompare(b.annotationId)).map(row=>[row.annotationId,row.itemId])]);
   if(question.kind==='matching')
     return JSON.stringify(['matching',question.sectionId,question.prompt,
       [...question.pairs].sort((a,b)=>a.regionId.localeCompare(b.regionId)).map(row=>[row.regionId,row.itemId])]);
+  if(question.diagnosisReference && question.correctOptionIds?.length)
+    return JSON.stringify(['diagnosis', [...question.correctOptionIds].sort(), question.diagnosisReference]);
+  if(question.referenceNotes?.length)return referenceSignature(question.referenceNotes);
   return JSON.stringify([question.kind,question.sectionId,question.prompt,[...question.correctOptionIds].sort(),
     (question.options || []).map(row=>[row.id,row.label]).sort((a,b)=>a[0].localeCompare(b[0]))]);
 }
-export function matchingProgress(record,question) {return record?.signature===questionSignature(question)?record:null;}
+function legacyInterpretationSignature(question){
+  return JSON.stringify(['interpretation',question.sectionId,question.prompt,[...question.itemIds].sort()]);
+}
+export function matchingProgress(record,question) {
+  if(!record)return null;
+  if(record.signature===questionSignature(question))return record;
+  if(question.diagnosisReference && record.signature===questionSignature({...question, diagnosisReference: null}))return record;
+  // Records written before noteDigest existed carry the old signature. Accept
+  // them once; the next assessment rewrites the record with the digest.
+  if(question.kind==='interpretation' && record.signature===legacyInterpretationSignature(question))return record;
+  return null;
+}
 
 export function gradeAnswer(selectedIds, correctIds) {
   const selected = [...new Set(selectedIds)].sort();
@@ -98,10 +139,16 @@ export function chooseQuestions(questions, progress, packId, count, mode = 'revi
 export function availableQuestions(pack, bank = null, { kind = 'mixed', chapterIds = [] } = {}) {
   const allowed = new Set(chapterIds);
   const cases = new Map(pack.cases.map(item => [item.id, item]));
+  const labels = new Map((pack.diagnoses || []).map(diagnosis => [diagnosis.id, diagnosis.label]));
+  function diagnosisReference(item) {
+    const notes = item.sections.find(section => section.id === 'diagnosis')?.items
+      .map(row => row.text.trim()).filter(Boolean);
+    return referenceSignature([...new Set(notes?.length ? notes : item.diagnosisIds.map(id => labels.get(id)).filter(Boolean))]);
+  }
   const selectedCases = pack.cases.filter(item => !allowed.size || allowed.has(item.chapterId));
   const catalogue = kind === 'mcq' || kind === 'written' ? [] : selectedCases.filter(item => item.diagnosisIds.length).map(item => ({
     id: `diagnosis:${item.id}`, caseId: item.id, chapterId: item.chapterId, sectionId: 'diagnosis',
-    kind: 'catalogue', prompt: 'Care este diagnosticul pozitiv?', correctOptionIds: item.diagnosisIds,
+    kind: 'catalogue', prompt: 'Care este diagnosticul pozitiv?', correctOptionIds: item.diagnosisIds, diagnosisReference: diagnosisReference(item),
     feedback: item.sections.find(section => section.id === 'diagnosis')?.items.map(row => row.text).join('\n') || '',
   }));
   const authored = (bank?.items || []).filter(item => {
@@ -141,8 +188,21 @@ export function diagnosisRank(cases, item) {
 }
 
 export function caseLabel(pack, item) {
-  const diagnosis = pack.diagnoses.find(row => row.id === item.diagnosisIds[0]);
-  return diagnosis ? `${item.title} · ${diagnosis.label}` : item.title;
+  const labels = (item.diagnosisIds || [])
+    .map(id => pack.diagnoses.find(row => row.id === id)?.label)
+    .filter(Boolean);
+  return labels.length ? `${item.title} · ${labels.join('; ')}` : item.title;
+}
+
+export function caseSearchText(pack, item, diagnosisIndex = null) {
+  const diagnoses = diagnosisIndex || new Map(pack.diagnoses.map(d => [d.id, d]));
+  const chapter = pack.curriculum?.chapters?.find(row => row.id === item.chapterId)?.label || item.chapterId || '';
+  const diagnosisText = (item.diagnosisIds || []).flatMap(id => {
+    const entry = diagnoses.get(id);
+    return entry ? [entry.label, ...(entry.keywords || [])] : [];
+  });
+  const sectionText = (item.sections || []).flatMap(section => (section.items || []).map(row => row.text));
+  return [item.title, item.referenceText, chapter, ...diagnosisText, ...sectionText].join(' ');
 }
 
 export function bytesLabel(bytes = 0) {
@@ -152,5 +212,12 @@ export function bytesLabel(bytes = 0) {
 
 export function dateLabel(timestamp) {
   if (!timestamp) return 'Niciodată';
+  if (!Number.isFinite(timestamp) || Math.abs(timestamp) > 8.64e15) return 'Dată invalidă';
   return new Intl.DateTimeFormat('ro', { dateStyle: 'medium', timeStyle: 'short' }).format(timestamp);
+}
+
+export function caseCount(count){
+  if(count===1)return '1 caz';
+  const remainder=count%100;
+  return count+(count>=20 && (remainder===0 || remainder>=20)?' de cazuri':' cazuri');
 }
